@@ -102,10 +102,14 @@ class EndToEnd(unittest.TestCase):
             {"id": 2, "lang": "js", "pat": r"\s*$", "flags": ""},
             {"id": 3, "lang": "js", "pat": r"[a-z]+", "flags": "g"},
         ]
-        sizes = (4000, 40000)
-        table = redos_scan.scan(items, tmpdir(self), sizes, timeout=3)
-        verdict = {i: redos_scan.judge(table[i], sizes)[0] for i in range(4)}
-        self.assertEqual(verdict, {0: True, 1: False, 2: True, 3: False})
+        # The limit covers the whole child process, start-up included. 3 s was too tight: on a busy machine (a CI runner running the whole
+        # suite; reproduced locally with 3 busy loops per CPU, 1 run in 3) a linear pattern timed out while the child was still starting
+        # and was flagged. 10 s leaves room; the quadratic ones still exceed it (Python about 60 s at 60,000 characters, JS above 2 s).
+        sizes = (4000, 60000)
+        table = redos_scan.scan(items, tmpdir(self), sizes, timeout=10)
+        judged = {i: redos_scan.judge(table[i], sizes) for i in range(4)}
+        verdict = {i: flagged for i, (flagged, _, _) in judged.items()}
+        self.assertEqual(verdict, {0: True, 1: False, 2: True, 3: False}, {i: why for i, (_, _, why) in judged.items()})
 
 
 class ExitCodes(unittest.TestCase):
