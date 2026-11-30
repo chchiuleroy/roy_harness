@@ -21,7 +21,7 @@
 | 知道哪些東西驗證過、哪些沒有 | | 〈測試與驗證〉、〈已知限制〉 |
 | 了解記憶（`AGENT.md`、`MEMORY.md`、筆記） | | 〈記憶〉、[docs/notes-and-dream.md](docs/notes-and-dream.md) |
 
-- 只用 Python 標準函式庫，零依賴；harness 主程式 [`src/harness/harness_vllm.py`](src/harness/harness_vllm.py)（約 2,200 行）。
+- 只用 Python 標準函式庫，零依賴；harness 主程式 [`src/harness/harness_vllm.py`](src/harness/harness_vllm.py)（約 2,400 行）。
 - 本 repo **只放我自己新增與修改的部分**，不轉載書稿（書的文字是 CC BY-NC-ND，不可改作）。上游：[IsuruMaduranga/harness-engineering-101](https://github.com/IsuruMaduranga/harness-engineering-101)。
 
 ## 特色
@@ -38,13 +38,13 @@
 | 類別 | 內容 | 詳細 |
 |---|---|---|
 | 模型連線 | 串流（含被切碎的 tool call）；503／429（尊重 `Retry-After`）／529／斷線／被截斷會重試；首字延遲 `ttft`；多 provider | 〈模型後端〉 |
-| 對話管理 | 超過 `HARNESS_COMPACT_TOKENS`（預設 96,000）就把舊訊息換成摘要，你打過的字由程式附在摘要後；session 存檔續跑 | [docs/reference.md](docs/reference.md) |
+| 對話管理 | 超過 `HARNESS_COMPACT_TOKENS`（預設 96,000）就把舊訊息換成摘要，你打過的字由程式附在摘要後；session 存檔續跑；每回合輪數上限 `HARNESS_MAX_ROUNDS`（預設 50，撞到會印提示，下一則訊息接著做） | [docs/reference.md](docs/reference.md) |
 | 記憶 | `AGENT.md`（你寫）、`.harness_notes/MEMORY.md` 目錄與筆記（模型寫，當資料）、`/dream` 整理提案 | [docs/notes-and-dream.md](docs/notes-and-dream.md) |
-| 工具 | `read_file write_file edit_file run_command task_output task_stop todo_write ask_user schedule_wakeup monitor agent`，加上條件式的 `view_image`、`skill`、`remember`／`recall` 與 MCP 工具 | [docs/reference.md](docs/reference.md) |
+| 工具 | `read_file write_file edit_file run_command task_output task_stop todo_write ask_user schedule_wakeup monitor agent`，加上條件式的 `view_image`、`skill`、`remember`／`recall` 與 MCP 工具（MCP 目錄大時改成只帶 `load_tools`，模型要用才載入定義；選單放不下時退回照舊） | [docs/reference.md](docs/reference.md) |
 | 子 agent | 巢狀（深度 2）、同一回覆的多個 `agent` 呼叫並行 | |
 | 背景任務 | 任務結束、鬧鐘、監控條件成立會**自己啟動新回合**；`/tasks`、`/stop` | |
 | 崩潰恢復 | 先寫再執行；重開時沒有結果的呼叫補 `INTERRUPTED`，**絕不自動重跑** | [docs/validation-and-reviews.md](docs/validation-and-reviews.md) |
-| Hook／MCP／Skill | 確定性反射（只能否決）、MCP 客戶端（兩代協定）、按需載入的 skill | [docs/hooks-mcp-skills.md](docs/hooks-mcp-skills.md) |
+| Hook／MCP／Skill | 確定性反射（只能否決）、MCP 客戶端（兩代協定，定義太多時按需載入）、按需載入的 skill | [docs/hooks-mcp-skills.md](docs/hooks-mcp-skills.md) |
 | 圖片與網頁 GUI | `view_image`；多 session 分頁、核准卡片、背景任務面板、貼圖／上傳；session 的複製／保存／刪除；設定頁與疊加層面板 | 〈網頁 GUI〉、[docs/images-and-gui.md](docs/images-and-gui.md) |
 | 評測 | [`bench/`](bench/README.md)：12 個題型、確定性評分器、自我改進迴圈；[`bench/labeling/`](bench/labeling/README.md)：用兩位獨立 AI 標註員做 superagent 的參考語料（資料放 repo 外） | |
 | 事件編排 | superagent：事件 → 工單 → 做事 → 回覆 | [docs/superagent.md](docs/superagent.md) |
@@ -56,6 +56,9 @@
 
 | PR | 日期 | 內容 |
 |---|---|---|
+| #63–#66 | 2026-11-30 | **`HARNESS_MAX_ROUNDS`**（#64）：每回合輪數上限可設定（預設 50），壞值啟動就報錯；順手修「主迴圈撞到上限時使用者看不到任何訊息」。**MCP 工具按需載入**（#66）：MCP 目錄超過門檻（`HARNESS_TOOL_DEFER`、`HARNESS_TOOL_DEFER_BYTES`）時，請求只帶 `load_tools` 與名稱選單，模型要用才載入定義（選單放不下時退回照舊送全部）；順手修「工具清單每回合只建一次，載入後同一回合用不了」。#63 與 #65 是 kb 的敵意輸入計時掃描工具（`kb/tools/redos_scan.py`）與它的測試穩定化 |
+| #49–#62 | 2026-11-26～27 | **驗證流程**：`verify.py` 一條指令跑 harness 與 kb 兩套（#51）；`docs/VERIFY.md`、變薄的 `AGENTS.md` 與 drift 測試（#53）、`hosts_in()` 差分測試與對 `src/` 的突變檢查器（#54）、kb chunker 性質測試（#55）、分支保護與緊急釋出文件（#56）及演練紀錄（#62）、verify skill 指標（#57）；`bench/labeling/` 可重複的 AI 標註流程（#58）；`kb doctor` 回報文字金鑰狀態（#50）；其餘（#49、#52、#59–#61）是量測、驗證紀錄與 README 版面的文件 |
+| #44–#48 | 2026-11-25～26 | CI 也跑 kb 測試並放寬 replay 逾時測試（#44，#45 是 README 跟上）；第三輪驗證紀錄（#46）；`bench` 的 `parse_candidate` 與 kb 的五個正則改成線性，修掉敵意輸入的二次方耗時（#47、#48） |
 | #43 | 2026-11-24 | **kb 併入本 repo**（`kb/`，之前是只在本機的獨立 git repo）；`kb/s1/` 裡由私人 wiki 與掃描頁面產生的評測資料（`a0/`、`results/`、`tasks/`）不公開，腳本與報告留著 |
 | #39–#41 | 2026-11-19～24 | **CI**（GitHub Actions、Windows）與 main 分支保護；修 `superagent status` 的讀取競態；GUI **設定頁**（疊加層滑動開關）、superagent／kb 面板（`src/gui_layers/`）、**session 複製／保存／刪除**；修「續跑」鈕會撤銷停止的缺陷與一個偶發失敗的筆記測試 |
 | #35–#38 | 2026-11-12 | **筆記與 `/dream`**：`remember`／`recall`、`.harness_notes/MEMORY.md` 目錄、`/notes`、`/dream`；**預設開啟**（`HARNESS_NOTES=0` 關閉）；superagent 工單與 bench 固定關閉；README 重構與審查修正 |
@@ -134,7 +137,7 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 |---|---|---|
 | `HARNESS_MODE` | `normal` | `safe`／`normal`／`auto` |
 | `HARNESS_MAX_ROUNDS` | `50` | 一個迴圈一回合最多跑幾輪（每輪一次主模型呼叫）；不合法的值啟動就報錯，不會退回預設（細節見 [docs/reference.md](docs/reference.md)） |
-| `HARNESS_TOOL_DEFER`、`HARNESS_TOOL_DEFER_BYTES` | `auto`／12000 | MCP 工具定義太多時改成按需載入（`auto`＝超過門檻才延後，`0` 永不，`1` 一律）；只管 MCP 工具，不接 MCP 就沒有任何差別 |
+| `HARNESS_TOOL_DEFER`、`HARNESS_TOOL_DEFER_BYTES` | `auto`／12000 | MCP 工具定義太多時改成按需載入（`auto`＝超過門檻才延後，`0` 永不，`1` 一律；名稱選單也放不下時退回照舊送全部定義）；只管 MCP 工具，不接 MCP 就沒有任何差別 |
 | `HARNESS_COMPACT_TOKENS`、`HARNESS_KEEP_RECENT` | 96000／8 | 壓縮門檻與保留訊息數 |
 | `HARNESS_STREAM` | `1` | 設 `0` 關閉串流 |
 | `HARNESS_VISION` | vllm 為 `1`，其他 `0` | 是否提供 `view_image` |
@@ -207,14 +210,14 @@ SUPERAGENT_REMOVAL=1 ...                               # 慢速的「拿掉 supe
 
 | 層級 | 內容 |
 |---|---|
-| **CI（自動）** | 每個 PR 與每次推 main 都跑離線整套：`windows-latest`、Python 3.13、`python -X utf8 -m unittest discover -s tests`、逾時 40 分鐘。另有一個平行的 `kb-tests`（在 `kb/` 下 `python run_tests.py`；裝 `numpy` 與 `pymupdf`，它們是 kb 的可選套件）。main 有分支保護：**`offline-tests` 與 `kb-tests` 都必須通過，管理員也一樣**（2026-11-27 起，`enforce_admins` 開啟；故障時怎麼解除見 [docs/VERIFY.md](docs/VERIFY.md) 第 5 節）。最近一次完整離線跑（2026-11-27，作者機器，`python verify.py`，單次，在 main `837ba1f` 上）：harness **1264 項、OK、略過 27 項、895 秒**；kb **799 項、OK、略過 1 項、199 秒**；合計 1097 秒（兩段是依序跑的，約 18 分鐘）。CI 兩個 job 是並行的，PR #58 的耗時：`offline-tests` 11 分 12 秒、`kb-tests` 4 分 15 秒（CI 上的項數沒另外讀） |
-| **作者機器 live** | 2026-11-25，真實 vLLM、單次：`HARNESS_LIVE=1` 整套 **1213 項全 OK、略過 11、1150 秒**（上一次 2026-11-11：1060 項、略過 11、813 秒；這次涵蓋之後新增的測試）；`SUPERAGENT_LIVE=1` 的 2 項 OK（11-11 約 68 秒、11-25 約 74 秒，見下一列）。**整套 live 跑過不等於新功能對真模型的行為都量過**：筆記與 `/dream` 真模型只手動跑過 2 次，單一模型，沒量過模型主動存筆記的頻率與 `/dream` 準確度 |
+| **CI（自動）** | 每個 PR 與每次推 main 都跑離線整套：`windows-latest`、Python 3.13、`python -X utf8 -m unittest discover -s tests`、逾時 40 分鐘。另有一個平行的 `kb-tests`（在 `kb/` 下 `python run_tests.py`；裝 `numpy` 與 `pymupdf`，它們是 kb 的可選套件）。main 有分支保護：**`offline-tests` 與 `kb-tests` 都必須通過，管理員也一樣**（2026-11-27 起，`enforce_admins` 開啟；故障時怎麼解除見 [docs/VERIFY.md](docs/VERIFY.md) 第 5 節）。最近一次完整離線跑（2026-11-30，作者機器，`python verify.py`，單次，在 PR #66 的 head `5c94132` 上，工作樹內沒有 `.harness.env`）：harness **1319 項、OK、略過 28 項、695 秒**；kb **818 項、OK、略過 1 項、193 秒**；合計 891 秒（兩段是依序跑的，約 15 分鐘）。同一個 head 第一次完整跑是**失敗**的（4 項既有測試的假 MCP 物件缺新方法），修好後才是上面這次。CI 兩個 job 是並行的，PR #58 的耗時：`offline-tests` 11 分 12 秒、`kb-tests` 4 分 15 秒（CI 上的項數沒另外讀） |
+| **作者機器 live** | 2026-11-30（#64 合併後、#66 之前的 main `33026dd`，真實 vLLM、單次）：`HARNESS_LIVE=1` 整套 **1271 項 OK、略過 11、807 秒**；**#66 之後沒有重跑 live 整套**。前一次 2026-11-25：**1213 項全 OK、略過 11、1150 秒**（再前一次 2026-11-11：1060 項、略過 11、813 秒；這次涵蓋之後新增的測試）；`SUPERAGENT_LIVE=1` 的 2 項 OK（11-11 約 68 秒、11-25 約 74 秒，見下一列）。**整套 live 跑過不等於新功能對真模型的行為都量過**：筆記與 `/dream` 真模型只手動跑過 2 次，單一模型，沒量過模型主動存筆記的頻率與 `/dream` 準確度 |
 | **手動瀏覽器（真實 Chrome＋Selenium，單次，腳本沒進 repo）** | 2026-11-24：GUI 設定頁與 session 複製／保存／刪除端到端 25 項檢查；superagent 面板對運作中的 orchestrator（**腳本化假模型**，不是真模型）13 項；kb 面板的「問」對真實模型端點（合成資料）13 項，兩個問題、一個模型、lexical 檢索，是存在性檢查，不是準確率。**2026-11-25**：superagent 對**真實模型**（作者的 vLLM，單次）：`SUPERAGENT_LIVE=1` 兩項 OK、74 秒；面板那一輪 7 項（真模型的工單要求寫檔 → harness 問 → 面板「允許一次」→ 檔案寫出且內容含 hello → 回覆「完成」進 outbox）；真正被擱置的工單（用一個會立刻死三次、第四次才變成真 harness 的**替身行程**，引擎自己的規則擱置它）：面板列出備註與「停止」「續跑」，按「續跑」後工單真的重新跑起來，8 項；kb 的金鑰路徑（`--api-key-env`，對**本機假的託管端點**要求 `Authorization: Bearer`，不是真的託管服務）11 項：金鑰到得了請求、值不出現在 kb 的輸出或家目錄任何檔案、變數沒設就在送出前拒絕、金鑰錯誤與沒給金鑰都變成「扣住的答案」而不是當機 |
 | **沒驗證** | **真正的託管 provider（OpenAI／Anthropic）**：需要真金鑰，我沒有、也不會替你填，所以只用本機假端點驗過金鑰路徑；**kb 面板不支援金鑰**（面板沒有 `--api-key-env` 欄位，要用託管 provider 只能走命令列）；superagent 對真模型只有一個模型、單次；擱置工單是用替身行程造的，不是真 harness 自己當掉；POSIX；GUI 沒有放進 repo 的自動化瀏覽器測試 |
 
-- **kb 的測試**：在 `kb/` 下執行 `python run_tests.py`（標準函式庫 unittest）。在乾淨環境（沒裝任何套件）會有 52 個錯誤、4 個模組載入失敗，因為 numpy 與 PyMuPDF 是可選套件，要先裝；另外有兩個測試曾因為 import 作者私人 wiki 腳本而在 CI 上失敗（已修，#44）。裝好之後：作者機器（2026-11-27）799 項、OK、略過 1 項（符號連結權限）、199 秒；CI 的 `kb-tests` 約 4 到 5 分鐘（PR #58：4 分 15 秒）。CI 從 #44 起會跑它們。
+- **kb 的測試**：在 `kb/` 下執行 `python run_tests.py`（標準函式庫 unittest）。在乾淨環境（沒裝任何套件）會有 52 個錯誤、4 個模組載入失敗，因為 numpy 與 PyMuPDF 是可選套件，要先裝；另外有兩個測試曾因為 import 作者私人 wiki 腳本而在 CI 上失敗（已修，#44）。裝好之後：作者機器（2026-11-30）818 項、OK、略過 1 項（符號連結權限）、193 秒；CI 的 `kb-tests` 約 4 到 5 分鐘（PR #58：4 分 15 秒）。CI 從 #44 起會跑它們。
 - **CI 的偶發失敗**：兩個都是時間相關的測試。筆記測試（機制已在作者機器重現：Windows 檔案時間戳可能比剛取的 `time.time()` 還早，零間隔下 600 次寫入有 444 次；**那次 CI 失敗是否就是這個機制，是推測**，沒有 runner 上的時序紀錄；PR #41 已改成明確設定修改時間）；`test_superagent_replay` 的一個 chunk 逾時測試（逾時也涵蓋為下一段啟動新的 harness 行程；2026-11-24 在 #40 合併後的 main 失敗一次）。#44 把逾時從 2 秒放寬到 15 秒：在作者機器把 CPU 吃滿重現，修前 10 次全失敗，修後 1/6（24 個忙迴圈 0/6、閒置 0/4），所以**大幅改善但極端超載下不是免疫**。**單次綠燈不等於穩定。**
-- **略過的 27 項**：需要另設環境變數才會跑的 live 測試與移除檢查，以及依機器條件略過的測試（例如需要符號連結權限的那幾項，作者的機器沒有，從未實跑）。
+- **略過的 28 項**（2026-11-27 是 27 項，多出的一項我沒查是哪一項）：需要另設環境變數才會跑的 live 測試與移除檢查，以及依機器條件略過的測試（例如需要符號連結權限的那幾項，作者的機器沒有，從未實跑）。
 - 每項測試的 docstring 寫的是「為什麼這個行為重要」；筆記與 `/dream`、GUI 這批新程式碼另做過突變驗證（把規則一個一個弄壞，測試要抓到；腳本沒進 repo）。
 - 較早的整套離線跑、移除檢查、live 紀錄與多輪第三方（小o，唯讀靜態）審查紀錄都在 [docs/validation-and-reviews.md](docs/validation-and-reviews.md)。
 
