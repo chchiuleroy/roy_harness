@@ -38,6 +38,7 @@ Status: **S4 (question and answer through a harness process, the way superagent 
 python run_tests.py                 # whole suite (standard library unittest)
 python tools/mutate.py -j 3           # break the code on purpose; every mutant must be caught by a test (hours)
 python tools/measure_o2.py          # timing noise of the harness import (quiet machine)
+python tools/redos_scan.py          # hostile-input timing of every regex in the evaluation scripts and the inline page JS (about a minute, needs node)
 python tools/removal_compare.py     # harness full suite with and without kb (about 25 minutes)
 ```
 
