@@ -3478,6 +3478,8 @@ class TestSessionStats(HookBase):
             def trust_of(self, name): return "always"
             def call(self, name, args): return args.get("say", "ERROR (tool reported): nope")
             def is_empty(self): return False
+            def names(self): return ["srv__t"]            # the views deferred loading asks of a registry
+            def catalog_bytes(self): return 100
         old = hv.MCP
         hv.MCP = Reg()
         try:

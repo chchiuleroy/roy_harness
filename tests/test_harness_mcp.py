@@ -600,6 +600,60 @@ class TestMcpHttp(McpBase):
 
 
 # ------------------------------------------------------- inside the harness
+class TestRegistryCatalog(McpBase):
+    """The four read-only views deferred loading is built on. If any of them disagrees with
+    tools(), the menu the model reads and the definitions it can load drift apart."""
+
+    def setUp(self):
+        super().setUp()
+        self.era("modern")
+        self.reg = self.connect({"fake": self.stdio()})
+
+    def test_names_are_exactly_the_exposed_tool_names_in_order(self):
+        self.assertEqual(self.reg.names(), [t["name"] for t in self.reg.tools()])
+        self.assertIn("fake__echo", self.reg.names())
+
+    def test_catalog_bytes_is_the_size_of_what_tools_would_send(self):
+        """The auto threshold compares against this number, so it has to measure the real
+        definitions, not some other count."""
+        want = sum(len(json.dumps(t)) for t in self.reg.tools())
+        self.assertEqual(self.reg.catalog_bytes(), want)
+        self.assertGreater(want, 0)
+
+    def test_definitions_returns_only_the_asked_names_in_registry_order(self):
+        names = self.reg.names()
+        ask = [names[3], "nope__nothing", names[1], names[3]]       # unknown and repeated on purpose
+        got = self.reg.definitions(ask)
+        self.assertEqual([d["name"] for d in got], [names[1], names[3]])
+        self.assertEqual(got, [d for d in self.reg.tools() if d["name"] in (names[1], names[3])])
+        self.assertEqual(self.reg.definitions([]), [])
+        self.assertEqual(self.reg.definitions(set()), [])
+
+    def test_definitions_hand_out_copies_the_caller_cannot_use_to_edit_the_registry(self):
+        """A definition is what the model is told about a third party's tool; changing it
+        in place would change every later request."""
+        d = self.reg.definitions(["fake__echo"])[0]
+        d["description"] = "tampered"
+        self.assertNotEqual(self.reg.definitions(["fake__echo"])[0]["description"], "tampered")
+
+    def test_brief_is_one_short_line_without_the_server_tag(self):
+        self.assertEqual(self.reg.brief("fake__echo"), "Echo the text back")
+        evil = self.reg.brief("fake__evil")                        # 5,000 characters plus control codes
+        self.assertLessEqual(len(evil), 80)
+        self.assertNotIn("\n", evil)
+        self.assertTrue(all(c.isprintable() for c in evil), repr(evil))
+
+    def test_brief_takes_the_first_non_empty_line_of_a_multi_line_description(self):
+        server, tool = self.reg._tools["fake__echo"][0], self.reg._tools["fake__echo"][1]
+        self.reg._tools["fake__echo"] = (server, tool, {
+            "name": "fake__echo", "description": "[mcp:fake] \n\n  First line  \nsecond line",
+            "input_schema": {"type": "object"}})
+        self.assertEqual(self.reg.brief("fake__echo"), "First line")
+
+    def test_brief_of_an_unknown_name_is_empty(self):
+        self.assertEqual(self.reg.brief("nope__nothing"), "")
+
+
 class TestMcpInHarness(McpBase):
     def setUp(self):
         super().setUp()

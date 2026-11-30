@@ -51,6 +51,7 @@ MAX_PAGES = 20
 MAX_TOOLS_PER_SERVER = 128
 MAX_TOOL_SCHEMA_BYTES = 20_000            # one serialised tool definition
 MAX_CATALOG_BYTES = 100_000               # all servers together
+BRIEF_CHARS = 80                          # one tool's line in the deferred-loading menu
 MAX_LINE = 1_000_000                           # one JSON-RPC message, bytes
 NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,32}$")  # no underscore: `server__tool` stays unambiguous
 SERVER_KEYS = {"stdio": {"type", "command", "args", "env", "timeout", "trust"},
@@ -750,6 +751,34 @@ class Registry:
 
     def tools(self):
         return [definition for _, _, definition in self._tools.values()]
+
+    # Read-only views for deferred loading (see harness_vllm.deferring): the menu lists these
+    # names, load_tools hands out these definitions. All of them agree with tools().
+    def names(self):
+        return list(self._tools)
+
+    def catalog_bytes(self):
+        """Serialised size of every definition tools() would send: the number the auto
+        threshold is compared with."""
+        return self._catalog_bytes
+
+    def definitions(self, names):
+        """The definitions of the asked names, in registry order; unknown names and repeats
+        are ignored. Copies: a caller cannot change what later requests send."""
+        want = set(names)
+        return [json.loads(json.dumps(d)) for n, (_, _, d) in self._tools.items() if n in want]
+
+    def brief(self, name):
+        """One short line about a tool for the menu: the first non-empty line of its
+        description without the [mcp:server] tag (the name already says the server)."""
+        entry = self._tools.get(name)
+        if not entry:
+            return ""
+        text = entry[2]["description"]
+        if text.startswith("[mcp:"):
+            text = text.partition("]")[2]
+        line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+        return line if len(line) <= BRIEF_CHARS else line[:BRIEF_CHARS - 1].rstrip() + "…"
 
     def owns(self, name):
         return name in self._tools
