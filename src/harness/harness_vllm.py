@@ -18,7 +18,7 @@ Env: HARNESS_PROVIDER (vllm|llamacpp|sglang|openai|anthropic-compat), HARNESS_BA
      HARNESS_MODEL, HARNESS_API_KEY (vllm also reads legacy VLLM_BASE_URL/MODEL/API_KEY;
      openai/anthropic-compat also read OPENAI_API_KEY/ANTHROPIC_API_KEY),
      HARNESS_DEBUG, HARNESS_MODE
-     (safe|normal|auto), HARNESS_MAX_ROUNDS (model calls per loop, default 50),
+     (safe|normal|auto), HARNESS_MAX_ROUNDS (rounds per loop, default 50),
      HARNESS_COMPACT_TOKENS, HARNESS_KEEP_RECENT, HARNESS_STREAM,
      HARNESS_BACKOFF, HARNESS_EOF_GRACE, HARNESS_SANDBOX (JSON list: command prefix).
 Usage: python harness_vllm.py [--jsonl] [session.json]      (slash commands: /help)
@@ -132,7 +132,9 @@ DREAM_MODEL = os.environ.get("HARNESS_DREAM_MODEL", "").strip() or None      # /
 DEFAULT_MAX_ROUNDS = 50
 
 def resolve_max_rounds(env):
-    """Model calls one loop (main or subagent) may make before it is cut off. Unset or blank =
+    """Rounds one loop (main or subagent) may run before it is cut off; a round is one call of
+    the main model plus its tools (the compaction summary and the auto classifier call the
+    model too, outside this count). Unset or blank =
     the default. Anything else that is not a whole number >= 1 is an error, not a fallback:
     the user wrote a number because they wanted that cap."""
     raw = (env.get("HARNESS_MAX_ROUNDS") or "").strip()

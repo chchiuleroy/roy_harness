@@ -2847,7 +2847,7 @@ class TestMaxRounds(Base):
         self.assertEqual(len(_LLMServer.bodies), 50, out.stdout + out.stderr)
         self.assertIn("hit MAX_ROUNDS", out.stdout)
 
-    def test_the_setting_decides_how_many_model_calls_a_turn_gets(self):
+    def test_the_setting_decides_how_many_rounds_a_turn_gets(self):
         _LLMServer.script = self.never_ending(10)
         out = self.run_harness("go\n", HARNESS_MAX_ROUNDS="3")
         self.assertEqual(len(_LLMServer.bodies), 3, out.stdout + out.stderr)
