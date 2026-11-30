@@ -89,6 +89,7 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 | `HARNESS_PROVIDER` `HARNESS_BASE_URL` `HARNESS_MODEL` `HARNESS_API_KEY` | 見上 | 連線設定（vllm 另接受舊名 `VLLM_*`） |
 | `HARNESS_MODE` | `normal` | `safe`／`normal`／`auto` |
 | `HARNESS_MAX_ROUNDS` | `50` | 一個迴圈（主 agent，或每個子 agent 各自）一回合最多跑幾輪，超過就停。**一輪＝一次主模型呼叫＋它要求的工具**；壓縮的摘要呼叫、`auto` 分類器的判斷呼叫不算在內，所以實際打到伺服器的請求數可能比這個數字多。要是 1 以上的整數，**空白視為沒設，其他不合法的值（`0`、負數、`abc`、`1.5`）啟動就報錯**，不會悄悄退回預設。撞到上限時終端機會印 `[harness] hit MAX_ROUNDS (N)`，**對話保留，再送一則訊息就從原狀態接著做**。superagent 的工單子行程不繼承這個變數（環境是白名單），固定用預設 |
+| `HARNESS_TOOL_DEFER` `HARNESS_TOOL_DEFER_BYTES` | `auto`／`12000` | MCP 工具定義的按需載入：`auto`＝MCP 目錄的定義總量超過門檻（位元組）才延後，`0`＝永不，`1`＝一律。延後時請求只帶一個 `load_tools` 與名稱清單，模型要用才載入定義。不合法的值（`maybe`、`0`、`12k`）啟動就報錯。**只管 MCP 工具**，核心工具與 skill 不延後。細節與限制見 [hooks-mcp-skills.md](hooks-mcp-skills.md)「按需載入」 |
 | `HARNESS_COMPACT_TOKENS` `HARNESS_KEEP_RECENT` | 96000／8 | 壓縮門檻與保留訊息數 |
 | `HARNESS_STREAM` | `1` | 設 `0` 關閉串流 |
 | `HARNESS_BACKOFF` | `1.0` | 重試退避基數（秒） |

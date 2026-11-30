@@ -134,6 +134,7 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 |---|---|---|
 | `HARNESS_MODE` | `normal` | `safe`／`normal`／`auto` |
 | `HARNESS_MAX_ROUNDS` | `50` | 一個迴圈一回合最多跑幾輪（每輪一次主模型呼叫）；不合法的值啟動就報錯，不會退回預設（細節見 [docs/reference.md](docs/reference.md)） |
+| `HARNESS_TOOL_DEFER`、`HARNESS_TOOL_DEFER_BYTES` | `auto`／12000 | MCP 工具定義太多時改成按需載入（`auto`＝超過門檻才延後，`0` 永不，`1` 一律）；只管 MCP 工具，不接 MCP 就沒有任何差別 |
 | `HARNESS_COMPACT_TOKENS`、`HARNESS_KEEP_RECENT` | 96000／8 | 壓縮門檻與保留訊息數 |
 | `HARNESS_STREAM` | `1` | 設 `0` 關閉串流 |
 | `HARNESS_VISION` | vllm 為 `1`，其他 `0` | 是否提供 `view_image` |
