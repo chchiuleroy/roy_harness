@@ -2805,6 +2805,105 @@ class TestRecoveryEndToEnd(Base):
         self.assertEqual([m["role"] for m in final][:4], ["user", "assistant", "tool", "user"])
 
 
+class TestMaxRounds(Base):
+    """The cap on model calls per turn is what ends a loop that never converges. It was a
+    constant nobody could change, and nothing tested it. HARNESS_MAX_ROUNDS makes it the
+    user's decision; a bad value must stop at startup, because a cap that silently falls
+    back to the default is a cap the user thinks is something else."""
+
+    def setUp(self):
+        super().setUp()
+        _LLMServer.script, _LLMServer.bodies = [], []
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LLMServer)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        with open("a.txt", "w", encoding="utf-8") as f:
+            f.write("x")
+
+    def tearDown(self):
+        self.srv.shutdown()
+        super().tearDown()
+
+    def run_harness(self, stdin_text, **env_extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
+        env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{self.srv.server_address[1]}/v1",
+                   HARNESS_STREAM="0", HARNESS_EOF_GRACE="0", PYTHONUTF8="1", **env_extra)
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", os.path.join(SRC, "harness_vllm.py"), "session.json"],
+            input=stdin_text, capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+
+    def never_ending(self, n):
+        """n replies that each ask for one more tool call, with distinct call ids."""
+        replies = []
+        for i in range(n):
+            r = tool_call_reply("read_file", {"path": "a.txt"})
+            r["choices"][0]["message"]["tool_calls"][0]["id"] = f"c{i}"
+            replies.append(r)
+        return replies
+
+    def test_default_is_still_fifty(self):
+        """Making the cap configurable must not change what people get without setting it."""
+        _LLMServer.script = self.never_ending(60)
+        out = self.run_harness("go\n")
+        self.assertEqual(len(_LLMServer.bodies), 50, out.stdout + out.stderr)
+        self.assertIn("hit MAX_ROUNDS", out.stdout)
+
+    def test_the_setting_decides_how_many_model_calls_a_turn_gets(self):
+        _LLMServer.script = self.never_ending(10)
+        out = self.run_harness("go\n", HARNESS_MAX_ROUNDS="3")
+        self.assertEqual(len(_LLMServer.bodies), 3, out.stdout + out.stderr)
+        self.assertIn("hit MAX_ROUNDS (3)", out.stdout)
+
+    def test_the_next_message_carries_on_from_where_the_cut_left_off(self):
+        """Cut off is not thrown away: the history ends with the tool results, and the user's
+        next line goes after them, so the model sees the whole earlier turn (the docs say so)."""
+        _LLMServer.script = self.never_ending(2) + [llm_reply("finished")]
+        out = self.run_harness("go\nkeep going\n", HARNESS_MAX_ROUNDS="2")
+        self.assertEqual(len(_LLMServer.bodies), 3, out.stdout + out.stderr)
+        sent = _LLMServer.bodies[2]["messages"]
+        self.assertEqual([m["role"] for m in sent],
+                         ["system", "user", "assistant", "tool", "assistant", "tool", "user"])
+        self.assertEqual(sent[-1]["content"], "keep going")
+        self.assertIn("finished", out.stdout)
+
+    def test_a_cap_of_one_still_lets_a_plain_answer_through(self):
+        """A reply with no tool call is not a round that was cut off."""
+        _LLMServer.script = [llm_reply("done")]
+        out = self.run_harness("go\n", HARNESS_MAX_ROUNDS="1")
+        self.assertEqual(len(_LLMServer.bodies), 1)
+        self.assertIn("done", out.stdout)
+        self.assertNotIn("hit MAX_ROUNDS", out.stdout)
+
+    def test_a_bad_value_stops_before_any_model_call(self):
+        for bad in ("0", "-1", "abc", "1.5", "2 3", "+4", "٣", "²"):
+            _LLMServer.bodies.clear()
+            out = self.run_harness("go\n", HARNESS_MAX_ROUNDS=bad)
+            self.assertNotEqual(out.returncode, 0, repr(bad))
+            self.assertIn("HARNESS_MAX_ROUNDS", out.stdout + out.stderr, repr(bad))
+            self.assertEqual(_LLMServer.bodies, [], repr(bad))
+
+    def test_blank_means_not_set(self):
+        """A blank line in .harness.env (KEY=) is how people unset things; it is not an error."""
+        self.assertEqual(hv.resolve_max_rounds({"HARNESS_MAX_ROUNDS": "  "}), 50)
+        self.assertEqual(hv.resolve_max_rounds({}), 50)
+        self.assertEqual(hv.resolve_max_rounds({"HARNESS_MAX_ROUNDS": " 7 "}), 7)
+
+    def test_every_loop_gets_the_same_cap_including_subagents(self):
+        """A subagent that never converges burns the same budget as the main loop, so the cap
+        has to apply to it too (each loop counts its own rounds)."""
+        old = hv.MAX_ROUNDS
+        self.addCleanup(setattr, hv, "MAX_ROUNDS", old)
+        hv.MAX_ROUNDS = 2
+        calls = []
+
+        def fake_llm(messages, tools, system, **kw):
+            calls.append(len(messages))
+            return tool_call_reply("read_file", {"path": "a.txt"})
+        hv.call_llm = fake_llm
+        text = hv.run_subagent("loop forever")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("hit MAX_ROUNDS (2)", text)
+
+
 class TestAgentMemory(Base):
     """AGENT.md is the user's standing instruction. As a reminder in the first message it was
     read only for a brand-new session (a resumed one never saw it again), vanished on /clear,

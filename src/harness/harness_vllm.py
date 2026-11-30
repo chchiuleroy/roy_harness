@@ -18,7 +18,8 @@ Env: HARNESS_PROVIDER (vllm|llamacpp|sglang|openai|anthropic-compat), HARNESS_BA
      HARNESS_MODEL, HARNESS_API_KEY (vllm also reads legacy VLLM_BASE_URL/MODEL/API_KEY;
      openai/anthropic-compat also read OPENAI_API_KEY/ANTHROPIC_API_KEY),
      HARNESS_DEBUG, HARNESS_MODE
-     (safe|normal|auto), HARNESS_COMPACT_TOKENS, HARNESS_KEEP_RECENT, HARNESS_STREAM,
+     (safe|normal|auto), HARNESS_MAX_ROUNDS (model calls per loop, default 50),
+     HARNESS_COMPACT_TOKENS, HARNESS_KEEP_RECENT, HARNESS_STREAM,
      HARNESS_BACKOFF, HARNESS_EOF_GRACE, HARNESS_SANDBOX (JSON list: command prefix).
 Usage: python harness_vllm.py [--jsonl] [session.json]      (slash commands: /help)
        --jsonl: JSON events on stdout, JSON commands on stdin (what harness_gui.py runs)
@@ -128,8 +129,24 @@ except ValueError as _e:
 # never sends this key to a different URL.
 CLASSIFIER_MODEL = os.environ.get("HARNESS_CLASSIFIER_MODEL", "").strip() or None
 DREAM_MODEL = os.environ.get("HARNESS_DREAM_MODEL", "").strip() or None      # /dream; default: the model in use
-MAX_ROUNDS = 50
-MAX_DEPTH = 2                      # ch 7: main=0, child=1, grandchild=2 (no deeper)
+DEFAULT_MAX_ROUNDS = 50
+
+def resolve_max_rounds(env):
+    """Model calls one loop (main or subagent) may make before it is cut off. Unset or blank =
+    the default. Anything else that is not a whole number >= 1 is an error, not a fallback:
+    the user wrote a number because they wanted that cap."""
+    raw = (env.get("HARNESS_MAX_ROUNDS") or "").strip()
+    if not raw:
+        return DEFAULT_MAX_ROUNDS
+    if not (raw.isascii() and raw.isdigit() and int(raw) >= 1):
+        raise ValueError(f"HARNESS_MAX_ROUNDS must be a whole number of 1 or more, got {raw!r}")
+    return int(raw)
+
+try:
+    MAX_ROUNDS = resolve_max_rounds(os.environ)
+except ValueError as _e:
+    raise SystemExit(f"config error: {_e}")
+MAX_DEPTH = 2                     # ch 7: main=0, child=1, grandchild=2 (no deeper)
 MAX_RESULT_CHARS = 30_000          # ch 6: truncate tool results at the source
 COMPACT_TOKENS = int(os.environ.get("HARNESS_COMPACT_TOKENS", "96000"))
 KEEP_RECENT = int(os.environ.get("HARNESS_KEEP_RECENT", "8"))
@@ -1863,7 +1880,11 @@ def _run_loop(messages, tools, system, quiet, depth, label):
             if pending:
                 messages.append({"role": "user", "content": pending})
         checkpoint(messages, depth)                         # results are down before the next call
-    return final_text + "\n[harness] hit MAX_ROUNDS"
+    note = f"[harness] hit MAX_ROUNDS ({MAX_ROUNDS})"
+    if depth == 0:                  # main() throws the returned text away: without this line the
+        print(f"\n{note}: this turn was cut off; send a message to go on "   # turn just ends, silently
+              f"(HARNESS_MAX_ROUNDS sets the cap)")
+    return final_text + "\n" + note
 
 # ------------------------------------------------------ ch 7: subagents
 def run_subagent(task, depth=1):
