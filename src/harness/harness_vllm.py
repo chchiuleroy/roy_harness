@@ -689,7 +689,7 @@ NOTES = harness_notes.EMPTY        # loaded by main() unless HARNESS_NOTES=0; re
 def defer_wanted():
     """The settings and the catalog ask for deferred loading (whether it can be done is
     deferring(): the menu has to fit)."""
-    if TOOL_DEFER == "0" or not MCP.names():
+    if TOOL_DEFER == "0" or MCP.is_empty() or not MCP.names():     # no servers: nothing to ask of the registry
         return False
     return TOOL_DEFER == "1" or MCP.catalog_bytes() > DEFER_BYTES
 
@@ -778,7 +778,7 @@ def loaded_from_history(messages):
 
 def defer_describe():
     """The line /mcp adds about deferred loading ("" when there is nothing to say)."""
-    if not MCP.names():
+    if MCP.is_empty() or not MCP.names():
         return ""
     if TOOL_DEFER == "0":
         return "deferred loading: off (HARNESS_TOOL_DEFER=0)"
