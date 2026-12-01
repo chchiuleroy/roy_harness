@@ -20,15 +20,47 @@ def write(path, data=b"x"):
 def make_link(link, target):
     """A directory link without administrator rights: a junction on Windows, a symlink elsewhere."""
     if NT:
-        r = subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True, text=True)
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True)   # bytes: mklink writes the OEM code page, not UTF-8
         if r.returncode != 0:
-            raise unittest.SkipTest("cannot create a junction here: " + r.stderr.strip())
+            raise unittest.SkipTest("cannot create a junction here: " + r.stderr.decode("oem", "replace").strip())
     else:
         os.symlink(target, link)
 
 
 def by_rel(entries):
     return {e.rel: e.skip for e in entries}
+
+
+@unittest.skipUnless(NT, "mklink is a Windows command")
+class TestMakeLink(unittest.TestCase):
+    """mklink answers in the console code page (cp950 on a Traditional Chinese Windows), not UTF-8. Read
+    as text under -X utf8 the reader thread died with UnicodeDecodeError, which left `stdout`/`stderr`
+    None: noise when it worked, and an AttributeError instead of the SkipTest when it did not."""
+
+    def test_a_junction_is_made_without_a_reader_thread_dying(self):
+        import threading
+        target = os.path.join(tmpdir(self), "target")
+        os.makedirs(target)
+        link = os.path.join(tmpdir(self), "link")
+        died = []
+        original = threading.excepthook
+        threading.excepthook = lambda args: died.append(args.exc_type.__name__)
+        self.addCleanup(setattr, threading, "excepthook", original)
+        make_link(link, target)
+        self.assertEqual(died, [])
+        self.assertTrue(os.path.isdir(link))
+
+    def test_a_failing_mklink_is_a_skip_with_a_readable_reason(self):
+        """The link name is taken, so mklink fails and answers on stderr in the console code page."""
+        target = os.path.join(tmpdir(self), "target")
+        os.makedirs(target)
+        link = os.path.join(tmpdir(self), "link")
+        os.makedirs(link)
+        with self.assertRaises(unittest.SkipTest) as ctx:
+            make_link(link, target)
+        reason = str(ctx.exception)
+        self.assertTrue(reason.startswith("cannot create a junction here:"), reason)
+        self.assertGreater(len(reason.split(":", 1)[1].strip()), 0, "the reason from mklink was lost")
 
 
 class TestNames(unittest.TestCase):
