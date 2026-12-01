@@ -769,7 +769,7 @@ def loaded_from_history(messages):
                 continue
             try:
                 args = json.loads(raw or "{}")
-            except ValueError:
+            except (ValueError, RecursionError):        # deeply nested text raises RecursionError, not ValueError
                 continue
             names = args.get("names") if isinstance(args, dict) else None
             if isinstance(names, list):
