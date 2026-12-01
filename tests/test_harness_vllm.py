@@ -3389,6 +3389,18 @@ class TestSessionStats(HookBase):
         final = self.stats_lines(self.run_harness("go\n"))[-1]
         self.assertEqual((final["tool_calls"], final["tool_errors"]), (1, 1))
 
+    def test_deeply_nested_arguments_are_an_error_for_the_model_not_a_crash(self):
+        """json.loads raises RecursionError (not a JSONDecodeError) on deeply nested text. The model
+        writes these arguments, so one runaway reply must come back as a tool error it can read,
+        the way "{not json" does, instead of ending the whole run."""
+        bad = multi_call_reply([("read_file", {})])
+        bad["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = "[" * 100000 + "]" * 100000
+        _LLMServer.script = [bad, llm_reply("ok")]
+        out = self.run_harness("go\n")
+        final = self.stats_lines(out)[-1]
+        self.assertEqual((final["tool_calls"], final["tool_errors"]), (1, 1), out.stderr[-1500:])
+        self.assertIn("ok", out.stdout)                    # the loop went on to the next reply
+
     def test_compaction_is_counted_and_the_summary_request_is_not_a_round(self):
         _LLMServer.script = [llm_reply("a"), llm_reply("b"), llm_reply("SUMMARY"), llm_reply("c")]
         final = self.stats_lines(self.run_harness("one\ntwo\n/compact\nthree\n",

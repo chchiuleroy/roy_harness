@@ -1909,6 +1909,8 @@ def run_calls(calls, depth, label, on_result=None):
             args = json.loads(fn["arguments"])
         except json.JSONDecodeError as e:                   # errors are fuel
             out = tool_error(f"ERROR: arguments were not valid JSON: {e}", depth)
+        except RecursionError:                              # nested too deep for the parser: also not a call
+            out = tool_error("ERROR: arguments were not valid JSON: nested too deep", depth)
         else:
             _CALL.key = (id(calls), i)                      # view_image files its picture under this key
             try:
