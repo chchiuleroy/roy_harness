@@ -373,9 +373,11 @@ class TestWriterLock(unittest.TestCase):
         """T-W1: the CLI search and the resident server must read while a commit is being written."""
         d, path = make_v1(self)
         w = db.connect(path)
+        self.addCleanup(w.close)                       # registered after make_v1's folder cleanup, so it runs before it (Windows cannot delete an open database)
         w.execute("BEGIN IMMEDIATE")
         w.execute("INSERT INTO collections VALUES ('coll_1','c','{}','t')")
         r = db.connect(path, readonly=True)
+        self.addCleanup(r.close)
         self.assertEqual(r.execute("SELECT count(*) FROM collections").fetchone()[0], 0)   # sees the committed state only
         w.execute("COMMIT")
         self.assertEqual(r.execute("SELECT count(*) FROM collections").fetchone()[0], 1)
