@@ -374,6 +374,16 @@ class TestHistoryAndCommands(DeferBase):
                {"role": "tool", "tool_call_id": "w", "content": None}]
         self.assertEqual(hv.loaded_from_history(bad), set())
 
+    def test_deeply_nested_arguments_are_skipped_not_fatal(self):
+        """Found by the second review: json.loads raises RecursionError (not a ValueError) on
+        deeply nested text, so a damaged or hand-edited session file with such arguments made the
+        restore raise at start-up. The bad call is skipped and a good one after it still counts."""
+        deep = "[" * 100000 + "]" * 100000
+        msgs = load_call("bad", [], "loaded: fake__echo")
+        msgs[0]["tool_calls"][0]["function"]["arguments"] = deep
+        msgs += load_call("ok", ["fake__big"], "loaded: fake__big")
+        self.assertEqual(hv.loaded_from_history(msgs), {"fake__big"})
+
     def test_loads_recorded_under_another_tool_name_do_not_count(self):
         msgs = load_call("a", ["fake__echo"], "loaded: fake__echo")
         msgs[0]["tool_calls"][0]["function"]["name"] = "read_file"
