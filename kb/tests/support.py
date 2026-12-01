@@ -1,6 +1,8 @@
 """Shared test helpers (no test cases here)."""
 import hashlib
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -8,10 +10,45 @@ import tempfile
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 
 
+def _make_writable_and_retry(func, path, _exc):
+    """cas.py stores blobs read-only, and Windows will not delete a read-only file."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def remove_tree(path):
+    """Remove a test folder. `rmtree(path, ignore_errors=True)` silently kept folders that held a read-only blob, an open database or a path longer
+    than 260 characters; about 548,000 of them piled up in the system temp folder. Those three are handled here. A folder that still cannot be
+    removed (for instance one a child process still holds) is reported on stderr instead of failing the test that is already over."""
+    from kb import pathsafe
+    path = os.path.abspath(path)
+    # The folder's own path is short but the paths inside it may not be, and pathsafe.long_path only prefixes a path that is itself long: always prefix.
+    if os.name == "nt" and not path.startswith(pathsafe.EXTENDED):
+        if path.startswith(chr(92) * 2):                                  # a temp folder on a network share needs the UNC form of the prefix
+            path = pathsafe.EXTENDED + "UNC" + path[1:]
+        else:
+            path = pathsafe.EXTENDED + path
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_make_writable_and_retry)
+        else:
+            shutil.rmtree(path, onerror=_make_writable_and_retry)
+    except OSError as e:
+        # ASCII only: the OS error text is localized (cp950 on this machine) and verify.py reads the child's output as UTF-8
+        print(f"kb test folder not removed: {ascii(path)} ({type(e).__name__}, errno {e.errno}, winerror {getattr(e, 'winerror', None)})", file=sys.stderr)
+
+
+def _clean_up(testcase, path):
+    # Cleanups run last-in-first-out, and this one is registered after DbTestCase.setUp registered the connection closing, so it would run first and
+    # find the database still open. Close the test's connections here, before removing the folder (closing twice is harmless).
+    for conn in getattr(testcase, "_conns", []):
+        conn.close()
+    remove_tree(path)
+
+
 def tmpdir(testcase):
     d = tempfile.mkdtemp(prefix="kb_test_")
-    import shutil
-    testcase.addCleanup(shutil.rmtree, d, True)
+    testcase.addCleanup(_clean_up, testcase, d)
     return d
 
 
@@ -20,7 +57,8 @@ class DbTestCase(__import__("unittest").TestCase):
 
     def setUp(self):
         from kb import db
-        self._conns = []
+        if not hasattr(self, "_conns"):                  # a test that calls self.setUp() again (one per sub-test) must keep the earlier connections
+            self._conns = []
         original = db.connect
 
         def tracking(*a, **k):
