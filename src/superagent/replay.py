@@ -23,6 +23,7 @@ import platform
 import sys
 import tempfile
 import time
+from typing import Optional
 
 from . import corpus as corpus_mod
 from . import executor as ex
@@ -66,7 +67,7 @@ class ReplayConfig:
     backoff: float = 1.0
     hash_ids: bool = False
     executor_factory: object = None    # label -> executor; tests inject a private harness tree
-    harness_path: str = None
+    harness_path: Optional[str] = None
     progress: object = None            # callable(str): one-line status; the CLI prints it to stderr
     confirm: bool = True               # a named rule must be named again by a second, fresh look (as live)
 

@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+from typing import NoReturn
 
 import harness_net
 
@@ -96,7 +97,7 @@ class HooksConfig:
 EMPTY = HooksConfig({})
 
 
-def _fail(msg):
+def _fail(msg) -> NoReturn:
     raise HooksConfigError(msg)
 
 

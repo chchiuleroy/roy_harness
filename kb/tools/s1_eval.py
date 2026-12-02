@@ -43,7 +43,13 @@ def load_sets():
 def build_home(parent, name):
     h = Home(os.path.join(parent, name))
     if os.path.isdir(h.path):
-        shutil.rmtree(h.path, onexc=lambda fn, path, exc: (os.chmod(path, stat.S_IWRITE), fn(path)))     # blobs are read-only on purpose
+        def make_writable_and_retry(fn, path, exc):        # blobs are read-only on purpose
+            os.chmod(path, stat.S_IWRITE)
+            fn(path)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(h.path, onexc=make_writable_and_retry)
+        else:                                              # kb declares >=3.11, where the argument is `onerror`
+            shutil.rmtree(h.path, onerror=make_writable_and_retry)
     h.init()
     return h
 
