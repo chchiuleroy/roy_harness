@@ -23,6 +23,22 @@ MODERN, LEGACY = "2026-07-28", "2025-11-25"
 
 SECRET_NAMES = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 
+# FILL_N: list `echo` plus this many realistic filler tools (about 1,000 bytes each in a catalog: a description of FILL_DESC characters and four
+# described parameters). They answer "<name> ok for account <id>: 3 records". For measuring what a big catalog costs; unset = the usual tool list.
+FILL_N = int(os.environ.get("FILL_N", "0"))
+FILL_DESC = int(os.environ.get("FILL_DESC", "250"))
+_WORDS = "fetch records from the upstream service filtered by account project region status and date range returning paginated results with metadata".split()
+
+
+def filler(i):
+    text = ""
+    while len(text) < FILL_DESC:
+        text += _WORDS[(i + len(text)) % len(_WORDS)] + " "
+    props = {n: {"type": "string", "description": f"The {n} to use for filler tool {i}; see the service documentation for accepted values and format."}
+             for n in ("account_id", "project", "region", "status")}
+    return {"name": f"svc_{i:02d}_lookup", "description": text.strip() + ".",
+            "inputSchema": {"type": "object", "properties": props, "required": ["account_id"]}}
+
 
 def schema(**props):
     return {"type": "object", "properties": {k: {"type": "string"} for k in props},
@@ -76,6 +92,8 @@ def err(code, message, data=None):
 
 
 def call_tool(name, args):
+    if FILL_N and name.startswith("svc_"):
+        return {"content": [{"type": "text", "text": f"{name} ok for account {args.get('account_id', '?')}: 3 records"}], "isError": False}
     if name == "echo":
         return {"content": [{"type": "text", "text": "echo:" + args.get("text", "")}],
                 "isError": False}
@@ -162,6 +180,8 @@ def main():
             small = [{"name": f"t{i}", "description": "d", "inputSchema": schema()}
                      for i in range(MANY)]
             reply(id_, {"resultType": "complete", "tools": [huge] + small})
+        elif method == "tools/list" and FILL_N:
+            reply(id_, {"resultType": "complete", "tools": [PAGE1[0]] + [filler(i) for i in range(FILL_N)]})
         elif method == "tools/list":
             if params.get("cursor") == "p2":
                 reply(id_, {"resultType": "complete", "tools": PAGE2})
