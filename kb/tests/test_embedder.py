@@ -394,6 +394,37 @@ class TestLifeCycle(Base):
         self.assertEqual(LlamaServerEmbedder(self.home).status()["running"], False)
 
 
+@unittest.skipUnless(os.name == "nt", "taskkill and the wait on a process handle are Windows only")
+class TestKillWaitsForTheProcessToBeGone(unittest.TestCase):
+    """`taskkill /F` returns when the kill is requested, not when the process is gone, and the process still holds embedder.log (and the model file)
+    until then: a test folder removed straight after `stop()` could not be deleted (winerror 32). `_kill` must return only when the process is gone."""
+
+    def test_the_process_is_gone_when_kill_returns_even_if_taskkill_returns_early(self):
+        import subprocess
+        import time
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        delay_s = 0.5
+
+        def taskkill_that_returns_early(cmd, *a, **k):
+            self.assertEqual(cmd[:3], ["taskkill", "/T", "/F"])
+            threading.Timer(delay_s, proc.kill).start()        # the kill is requested now but takes effect later, as a slow teardown does
+            return subprocess.CompletedProcess(cmd, 0)
+
+        t0 = time.monotonic()
+        with mock.patch.object(embedder.subprocess, "run", taskkill_that_returns_early):
+            LlamaServerEmbedder._kill(proc.pid)
+        self.assertIsNotNone(proc.poll(), "the process was still alive when _kill returned")
+        self.assertGreaterEqual(time.monotonic() - t0, delay_s * 0.9)          # it waited for the exit; it did not return early and guess
+
+    def test_a_process_that_is_already_gone_needs_no_wait(self):
+        import subprocess
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait()
+        embedder._wait_for_exit(proc.pid, timeout_ms=1000)                # must return at once, without error
+
+
 @unittest.skipUnless(os.path.isfile(REAL_SERVER) and os.path.isfile(REAL_MODEL), "the local llama.cpp server and model are not installed")
 class TestRealBackend(unittest.TestCase):
     """One run against the real server and model: the resident process starts, embeds, is found again by a second embedder and stops."""
