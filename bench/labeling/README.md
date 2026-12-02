@@ -50,6 +50,8 @@ python -X utf8 bench/labeling/labeling.py merge --work-dir D --pool candidates.j
 
 2026-11-27：用 2026-11-06 存下的 322 列快照與兩位標註員的原始輸出，重跑 `blind`（兩批）、`prompts`、`merge`，19 個產物（6 個 chunk、6 份提示、2 個 mapping、5 個語料與報告）與當時的檔案逐位元相同（只差換行：舊檔在 Windows 以 CRLF 寫出，新程式一律寫 LF）。`fetch`／`fetch-usage` 的篩選與配額另用假的 `gh` 輸出測過。**同日也對真實 GitHub 小量跑過一次**（`gh` 已登入、單次，輸出寫到 repo 外的暫存資料夾）：`fetch --repos vllm-project/vllm=5,ollama/ollama=5 --since 2026-11-01`，兩個 repo 的候選池分別是 781 與 153 筆，各取 5 筆，共 10 列，文字最長 700 字元、id 不重複；`fetch-usage --plan vllm-project/vllm:usage:...:5,ollama/ollama:question:...:5`，池 49 與 4 筆，取到 9 列，全標 `usage-labelled`，與第一批沒有重複；兩批再接 `blind`（`--id-start 10 --first-chunk 4`）成功，給標註員的檔只有 `id`、`text`。這只證明「能跑、篩選與分頁合理」：抓到的內容與 2026-11-06 不同（issue 一直在新增），**不能拿來比對舊結果**；也沒有跑完整標註與 `merge`（那一步要兩位標註員）。
 
+2026-12-02：用**當天新抓**的資料把整條流程各走一次（11-27 的重跑用的是 11-06 存下的快照，`merge` 從沒吃過新抓的資料）：`fetch`（vllm 8＋ollama 8，自 2026-11-15，pool 531／133）→ `blind`（16 列、1 個 chunk）→ `prompts` → 標註員 A＝`codex exec` 唯讀、工作目錄 `annot/`（`--skip-git-repo-check`）→ 標註員 B＝這個 session 的 Claude（**不是獨立的子 agent，也沒有工具紀錄**，只驗證流程與格式，不是做語料）→ `merge`：16 列、14 列一致且不猶豫、2 列爭議，原始一致率 0.9375，kappa 0.7647（16 列、類別幾乎只有 `bug-report`，kappa 只當描述）。**證明的只有「新資料走得通、格式檢查沒擋掉合法輸出」**；樣本只有 16 列、單一 chunk，沒測第二批（`--id-start`／`--first-chunk`）、沒測 `fetch-usage` 之後的合併。資料放在 scratchpad，沒進 repo。
+
 ## 限度
 
 - 參考答案是兩個 AI 的共識，**不是人工標註**；挑「兩人一致且都不猶豫」的列會選到比較容易的案例，使被測模型的數字偏樂觀。

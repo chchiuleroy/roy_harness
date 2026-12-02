@@ -3760,6 +3760,41 @@ class TestLive(Base):
         self.assertIn("[resumed s.json", out)
         self.assertIn("8731", out)
 
+    def test_max_rounds_stops_a_real_model_after_its_tool_call_and_the_next_message_continues(self):
+        """HARNESS_MAX_ROUNDS is only tested against scripted replies elsewhere. Here a real model asks for a tool (round 1, the whole cap), the turn
+        stops with the message, and the conversation survives: the next message is answered from the tool result that is already in the history."""
+        open("a.txt", "w", encoding="utf-8").write("PELICAN-31\n")
+        out = self.run_h(["Use the read_file tool on a.txt, then tell me what it says.",
+                          "Now tell me what a.txt says. Answer with its content only."],
+                         env={"HARNESS_MAX_ROUNDS": "1"})
+        self.assertIn("hit MAX_ROUNDS (1)", out)
+        self.assertIn("PELICAN-31", out.split("hit MAX_ROUNDS (1)", 1)[1], "the second message was not answered from the kept history")
+        self.assertIn('"read_file": 1', out)          # the file was read once, in round 1: the second answer did not read it again
+
+    def deferred_catalog_run(self, mode):
+        """One real-model task against a 30-tool catalog (`FILL_N`, about 30 KB), with deferred loading `mode`. -> (output, first request's tokens)."""
+        server = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_mcp_server.py")
+        with open(".harness.mcp.json", "w", encoding="utf-8") as f:
+            json.dump({"servers": {"svc": {"type": "stdio", "command": sys.executable, "args": [server], "trust": "always",
+                                           "env": ["FAKE_MCP_ERA", "FILL_N"]}}}, f)
+        out = self.run_h(["Use the svc echo tool with text 'alpha' and tell me what it returned."], session=f"defer_{mode}.json",
+                         env={"HARNESS_TOOL_DEFER": mode, "FAKE_MCP_ERA": "legacy", "FILL_N": "30"})      # one session file per mode: a shared one is resumed
+        first = re.search(r"\[usage\] in=(\d+)", out)
+        self.assertIsNotNone(first, out)
+        return out, int(first.group(1))
+
+    def test_deferred_loading_shrinks_the_first_request_and_the_model_still_reaches_the_tool(self):
+        """The earlier measurements were made by hand. With a ~30 KB catalog, deferral must (a) cut the first request by more than a third (measured
+        2,500 against 9,800 tokens for a 32 KB catalog), and (b) still let the real model find the tool: it loads `echo` first, then calls it."""
+        off_out, off_first = self.deferred_catalog_run("0")
+        on_out, on_first = self.deferred_catalog_run("1")
+        for out in (off_out, on_out):
+            self.assertIn('"svc__echo": 1', out, out[-600:])               # the tool was reached, deferred or not
+        self.assertIn('"load_tools": 1', on_out)                           # ...and in the deferred run only after loading it
+        self.assertLess(on_out.index("[tool] load_tools"), on_out.rindex("[tool] svc__echo"))       # the call that finally went through came after the load
+        self.assertNotIn("load_tools", off_out.split("[stats]")[-1])
+        self.assertLess(on_first, off_first * 0.67, f"deferred first request {on_first} tokens against {off_first}")
+
     def test_scheduled_wakeup_starts_a_turn_without_user_input(self):
         out = self.run_h(["Call schedule_wakeup with seconds=3 and reason 'tea is ready', "
                           "then end your turn with one short sentence."],
