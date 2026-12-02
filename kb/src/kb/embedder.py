@@ -154,6 +154,29 @@ def _listener_pid(port):
         return None
 
 
+def _wait_for_exit(pid, timeout_ms=10000):
+    """Windows only. `taskkill /F` returns when the kill is requested, not when the process is gone (measured: 2 of 80 child processes were still
+    alive right after it returned), and the process holds `logs/embedder.log` and the model file until it is gone. This waits on the process
+    itself (a wait on a handle, not a sleep or a retry). Two cases return without the guarantee, and then behave as `_kill` did before this wait
+    existed: a process that cannot be opened (it is already gone, or it is not ours) and one that is still alive after `timeout_ms`."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.WaitForSingleObject.restype = wintypes.DWORD
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    synchronize = 0x00100000
+    handle = k32.OpenProcess(synchronize, False, pid)
+    if not handle:
+        return
+    try:
+        k32.WaitForSingleObject(handle, timeout_ms)
+    finally:
+        k32.CloseHandle(handle)
+
+
 class LlamaServerEmbedder:
     """Embeddings from a resident llama-server. `identity` needs the dimension, which is learned from the first real answer and saved."""
 
@@ -215,6 +238,7 @@ class LlamaServerEmbedder:
     def _kill(pid):
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+            _wait_for_exit(pid)
         else:
             try:
                 os.kill(pid, 15)
