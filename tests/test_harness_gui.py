@@ -359,6 +359,42 @@ class TestStaleProcessEvents(unittest.TestCase):
         self.assertEqual(s.events[-1]["kind"], "exited")
         self.assertEqual(s.pending, {})
 
+    def test_exited_says_whether_the_person_stopped_it_or_it_ended_by_itself(self):
+        """A forced kill ends with a non-zero exit code, the same as a crash. The page used to show
+        "harness exited (code 1)" for both, so a person who pressed Stop read it as a failure. Only the
+        process stop() killed may be marked stopped; one that died on its own must still show its code.
+        Mutation: drop `stopped_proc = proc` from stop() and the first assertion fails; mark every
+        exit as stopped and the second fails."""
+        s = gui.Session("3" * 12, ".")
+        crashed, killed = _Gone(), _Gone()
+        s.proc = crashed
+        s._pump_out(crashed)
+        self.assertEqual(s.events[-1]["code"], 1)
+        self.assertIs(s.events[-1]["stopped"], False)
+        s.proc = killed
+        s.stopped_proc = killed                           # what stop() records just before it kills the tree
+        s._pump_out(killed)
+        self.assertIs(s.events[-1]["stopped"], True)
+        s.proc = crashed                                  # a later process that dies by itself is not "stopped" because an earlier one was
+        s._pump_out(crashed)
+        self.assertIs(s.events[-1]["stopped"], False)
+
+    def test_stop_marks_the_process_only_when_a_person_asked(self):
+        """Server shutdown ends the sessions too (stop_all). Nobody pressed Stop there, so the exit
+        must not read as "stopped by you". Mutation: make stop() ignore by_user and the second case fails."""
+        s = gui.Session("4" * 12, ".")
+
+        class Alive(_Gone):
+            def poll(self):
+                return None
+        for by_user in (True, False):
+            p = Alive()
+            s.proc, s.stopped_proc = p, None
+            with mock.patch.object(gui.harness_hooks, "kill_tree") as kill:
+                s.stop(by_user=by_user)
+            kill.assert_called_once_with(p)                  # the process is ended either way
+            self.assertIs(s.stopped_proc is p, by_user)
+
     def test_the_swap_cannot_happen_between_the_check_and_the_add(self):
         """The same guard, but the window the third review found: start() swaps the process
         while the old reader is between 'am I current?' and 'add the event'. The swap is held
@@ -673,7 +709,8 @@ class TestRealHarness(GuiBase):
         self.call("POST", f"/api/sessions/{sid}/send", {"text": "remember KESTREL-81"})
         self.wait(s, lambda e: e["kind"] == "turn_end", "turn_end")
         self.call("POST", f"/api/sessions/{sid}/stop", {})
-        self.wait(s, lambda e: e["kind"] == "exited", "exited")
+        exited = self.wait(s, lambda e: e["kind"] == "exited", "exited")
+        self.assertTrue(exited["stopped"], exited)               # a forced kill ends with a non-zero code: the page must not read as a crash
         self.assertFalse(s.running)
         st, _ = self.call("POST", f"/api/sessions/{sid}/send", {"text": "x"})
         self.assertEqual(st, 409)                                # nobody home: say so

@@ -525,7 +525,7 @@ function handle(v, ev) {
     case "exited": {
       v.alive = false; v.busy = false; v.pending.clear(); v.cur = null;
       v.log.querySelectorAll(".ask").forEach((c) => c.remove());     // nothing is waiting for them any more
-      showResume(v, `harness 已結束（代碼 ${ev.code}）`); renderTabs(); renderRight(); break;
+      showResume(v, ev.stopped ? "harness 已被你停止（可以續跑）" : `harness 已結束（代碼 ${ev.code}）`); renderTabs(); renderRight(); break;
     }
     case "stderr": sysLine(v, ev.text, true); break;
     case "log": if (ev.text && ev.text.trim()) sysLine(v, ev.text); break;

@@ -133,6 +133,15 @@ class TestPageSource(unittest.TestCase):
         with open(PAGE, encoding="utf-8") as f:
             self.html = f.read()
 
+    def test_the_exit_message_tells_a_stop_from_a_crash(self):
+        """Pressing Stop kills the harness, which ends with a non-zero code. The page must say it was
+        stopped (and can be resumed), and keep showing the code for an exit nobody asked for."""
+        i = self.html.index('case "exited"')
+        block = self.html[i:i + 700]
+        self.assertIn("ev.stopped", block)
+        self.assertIn("harness 已被你停止", block)
+        self.assertIn("harness 已結束（代碼 ${ev.code}）", block)
+
     def test_the_inline_script_is_valid_javascript(self):
         import re
         code = re.search(r'<script nonce="__NONCE__">([\s\S]*?)</script>', self.html).group(1)

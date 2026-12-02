@@ -171,6 +171,7 @@ class Session:
         self.events, self.base = [], 0
         self.pending = {}                    # rid -> the ask event still waiting for an answer
         self.proc = None
+        self.stopped_proc = None             # the process stop() killed: its `exited` says "stopped by you", not "exit code 1"
         self.write_lock = threading.Lock()
         self.start_lock = threading.Lock()   # two resume requests must not start two harnesses
         self.pictures_lock = threading.Lock()
@@ -260,7 +261,7 @@ class Session:
                 pipe.close()
             except OSError:
                 pass
-        self._add_if_current(proc, {"kind": "exited", "code": code})
+        self._add_if_current(proc, {"kind": "exited", "code": code, "stopped": proc is self.stopped_proc})
 
     def _pump_err(self, proc):
         for raw in proc.stderr:
@@ -362,9 +363,12 @@ class Session:
         self.add({"kind": "answered", "rid": rid})
         return True
 
-    def stop(self):
+    def stop(self, by_user=True):
+        proc = self.proc
         if self.running:
-            harness_hooks.kill_tree(self.proc)
+            if by_user:                      # a server shutdown also ends sessions, and nobody pressed Stop for those
+                self.stopped_proc = proc     # set before the kill: the reader thread compares it when the process is gone
+            harness_hooks.kill_tree(proc)
 
     def read_messages(self):
         """The harness' session file as a list; [] when it has not written one yet (nothing was said).
@@ -518,7 +522,7 @@ class Registry:
         for s in sessions:
             while s.running and time.time() < deadline:
                 time.sleep(0.1)
-            s.stop()
+            s.stop(by_user=False)
 
 REGISTRY = Registry()
 
