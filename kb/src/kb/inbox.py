@@ -63,7 +63,10 @@ class Intake:
             return self._skip(path, "missing")
         if not stat.S_ISREG(st1.st_mode):
             return self._skip(path, "not_a_regular_file")
-        if self.clock() - st1.st_mtime < self.settle_s:
+        # settle_s 0 (or less) means do not wait, so there is no half-written protection from this line; the identity re-check after the read
+        # still applies. Without the first condition 0 still waited at random: before Python 3.13, time.time() on Windows is coarse and a file
+        # written a moment ago often has an mtime a few milliseconds AHEAD of it, so the difference is below zero.
+        if self.settle_s > 0 and self.clock() - st1.st_mtime < self.settle_s:
             return self._skip(path, "unstable_retry_later")        # still being written: a half-written file is never taken
         try:
             with open(lp, "rb") as f:

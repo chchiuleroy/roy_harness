@@ -38,7 +38,9 @@ S1_MUTATIONS = [
     ("fetch_redirects_unchecked", "fetch.py", "        check_url(newurl, self.allow_private, self.resolver)", "        pass"),
     ("fetch_no_size_cap", "fetch.py", "            if len(data) > max_bytes:", "            if False:"),
     # ---- intake
-    ("inbox_no_settle_window", "inbox.py", "        if self.clock() - st1.st_mtime < self.settle_s:", "        if False:"),
+    ("inbox_no_settle_window", "inbox.py", "        if self.settle_s > 0 and self.clock() - st1.st_mtime < self.settle_s:", "        if False:"),
+    ("inbox_settle_zero_still_waits", "inbox.py", "        if self.settle_s > 0 and self.clock() - st1.st_mtime < self.settle_s:",
+     "        if self.clock() - st1.st_mtime < self.settle_s:"),
     ("inbox_no_rename_detection", "inbox.py", "(lambda old: old and not os.path.exists(pathsafe.long_path(old)))", "(lambda old: False)"),
     ("inbox_unchanged_not_detected", "inbox.py", "            if cur and cur[1] == ref.sha256:", "            if False:"),
     ("inbox_skip_row_never_cleared", "inbox.py", "            self.conn.execute(\"DELETE FROM intake_skips WHERE collection_id=? AND path=?\", (self.collection_id, _norm(path)))\n            self.conn.execute(\"COMMIT\")",
