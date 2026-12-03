@@ -51,7 +51,7 @@ jobs:
 
   # The same kb suite on the OLDEST Python kb declares (`requires-python = ">=3.11"` in kb/pyproject.toml). The job above runs only 3.13, and
   # a call that exists only from 3.12 got in unnoticed (`shutil.rmtree(onexc=...)`, fixed in PR #76). numpy 2.5.x needs Python 3.12, so this
-  # job pins the newest 2.4. Not one of the checks branch protection requires.
+  # job pins the newest 2.4. One of the checks branch protection requires (since 2026-12-03).
   kb-tests-py311:
     runs-on: windows-latest
     timeout-minutes: 30
