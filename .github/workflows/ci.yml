@@ -48,3 +48,22 @@ jobs:
         run: python -m pip install numpy==2.5.5 pymupdf==2.1
       - name: kb test suite
         run: python -X utf8 run_tests.py
+
+  # The same kb suite on the OLDEST Python kb declares (`requires-python = ">=3.11"` in kb/pyproject.toml). The job above runs only 3.13, and
+  # a call that exists only from 3.12 got in unnoticed (`shutil.rmtree(onexc=...)`, fixed in PR #76). numpy 2.5.x needs Python 3.12, so this
+  # job pins the newest 2.4. Not one of the checks branch protection requires.
+  kb-tests-py311:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: kb
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install the optional tiers
+        run: python -m pip install numpy==2.4.6 pymupdf==2.1
+      - name: kb test suite
+        run: python -X utf8 run_tests.py

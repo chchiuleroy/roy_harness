@@ -120,6 +120,17 @@ class TestFiles(Base):
         self.assertEqual(later.outcome, "new")
         self.assertEqual(self.count("intake_skips"), 0)
 
+    def test_settle_zero_does_not_wait_even_when_the_mtime_is_a_little_ahead_of_the_clock(self):
+        """`--settle 0` means do not wait. Before Python 3.13, time.time() on Windows is coarse and the mtime of a just-written file is often a few
+        milliseconds ahead of it; the file was then 'skipped, retry later' at random (23 of 300 on 3.11, 0 on 3.13). The clock is injected, so
+        this fails on every version without the fix. A positive settle time must still defer such a file."""
+        p = self.write("now.txt", b"just written")
+        r = inbox.Intake(self.conn, self.store, self.cid, settle_s=0, clock=lambda: os.stat(p).st_mtime - 0.01).add_file(p)
+        self.assertEqual((r.outcome, r.reason), ("new", None))
+        q = self.write("again.txt", b"also just written")
+        r = inbox.Intake(self.conn, self.store, self.cid, settle_s=1, clock=lambda: os.stat(q).st_mtime - 0.01).add_file(q)
+        self.assertEqual((r.outcome, r.reason), ("skipped", "unstable_retry_later"))
+
     @unittest.skipUnless(NT, "exclusive sharing is exercised through the Windows API")
     def test_a_file_locked_by_another_program_is_retried_later_not_failed(self):
         import ctypes

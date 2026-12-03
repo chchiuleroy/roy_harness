@@ -60,9 +60,22 @@ class TestVerifyDoc(unittest.TestCase):
         """The required-check names in the doc are the job ids in the workflow; a rename must not go unnoticed."""
         workflow = read(".github/workflows/ci.yml")
         doc = read("docs/VERIFY.md")
-        for job in ("offline-tests", "kb-tests"):
+        for job in ("offline-tests", "kb-tests", "kb-tests-py311"):
             self.assertIn(f"  {job}:", workflow)
             self.assertIn(job, doc)
+
+    def test_ci_runs_kb_on_the_oldest_python_it_declares(self):
+        """kb says it supports `>=X.Y`. If CI only runs a newer one, a call that exists only there passes every check and
+        breaks for whoever runs the declared minimum (it happened: PR #76). Raising the minimum, or dropping that job, must
+        turn this red."""
+        import re
+        declared = re.search(r'^requires-python = ">=(\d+\.\d+)"', read("kb/pyproject.toml"), re.M).group(1)
+        workflow = read(".github/workflows/ci.yml")
+        jobs = dict(re.findall(r"^  ([\w-]+):\n((?:(?:    .*)?\n)+)", workflow, re.M))
+        runs_kb = re.compile(r"^\s+(?:- )?run: python(?: -X utf8)? run_tests\.py\s*$", re.M)     # the step itself, not a mention of it
+        oldest = [name for name, body in jobs.items()
+                  if f'python-version: "{declared}"' in body and "working-directory: kb" in body and runs_kb.search(body)]
+        self.assertTrue(oldest, f"no CI job runs the kb suite on Python {declared}")
 
 
 if __name__ == "__main__":

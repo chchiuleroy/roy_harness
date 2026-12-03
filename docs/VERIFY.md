@@ -18,7 +18,7 @@ python verify.py --only kb
 - 不安裝任何東西、不讀 `.harness.env`。
 - 現況限度：完整跑約 15 分鐘（2026-11-30 作者機器實測：harness 695 秒、kb 193 秒，合計 891 秒；2026-11-27 那次是 895＋199＝1097 秒，約 18 分鐘，兩次的差別沒有查原因），沒有快速模式。CI 兩段並行，約 11 分鐘。
 
-CI（`.github/workflows/ci.yml`）把同樣兩段拆成兩個 job：`offline-tests` 與 `kb-tests`。
+CI（`.github/workflows/ci.yml`）把同樣兩段拆成兩個 job：`offline-tests` 與 `kb-tests`。另有第三個 job `kb-tests-py311`：同一套 kb 測試跑在 kb 宣告的最低版本 Python 3.11（`numpy` 要改釘 2.4.x，2.5.x 需要 3.12）；它**不是分支保護的必要檢查**。`verify.py` 只用你本機的那一個 Python，不會替你跑 3.11。
 
 ## 2. 規則（C5）：測試是尺，不是障礙
 
