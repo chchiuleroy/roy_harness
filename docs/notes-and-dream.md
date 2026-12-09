@@ -36,7 +36,7 @@ harness 讀工作目錄的 `AGENTS.md`（舊名 `AGENT.md` 不再讀取；只有
 
 - `run_command`／`monitor` 只要整詞提到 `AGENTS.md`、`AGENT.md` 或核准紀錄檔名就擋（連 `git diff AGENTS.md` 也擋）。這是字串比對，刻意分段組檔名可以繞過，也寫得到核准紀錄；沒有 OS 級 sandbox 解不掉。
 - MCP 伺服器與你自己的 hook 的寫檔能力不在保護內。
-- 只檢查 `AGENTS.md`。工作目錄的 `.harness.env`、`.harness.hooks.json`、`.harness.mcp.json` **不經核准就載入**，所以通過 `AGENTS.md` 檢查不代表陌生 repo 可以放心執行。
+- 這一節只講 `AGENTS.md`；`.harness.env`、hook、MCP 設定另有一次檢查（見 [reference.md](reference.md)〈資料夾自帶的設定〉）。`skills/`、`.harness_notes/`、`session.json` 目前**不檢查**，所以通過檢查不代表陌生 repo 可以放心執行。
 
 ## 設定
 

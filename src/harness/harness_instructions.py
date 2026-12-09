@@ -23,7 +23,7 @@ FILE = "AGENTS.md"
 OLD_FILE = "AGENT.md"       # the earlier name: no longer read, still write-protected
 OWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", FILE)
 
-Settings = collections.namedtuple("Settings", "sha256 ask store")
+Settings = collections.namedtuple("Settings", "sha256 ask store trusted", defaults=(frozenset(),))
 
 
 def settings(env=None):
@@ -34,7 +34,8 @@ def settings(env=None):
         os.path.expanduser("~"), ".roy_harness", "approved_instructions.json")
     return Settings(sha256=env.get("HARNESS_AGENTS_SHA256", "").strip().lower(),
                     ask=env.get("HARNESS_AGENTS_ASK", "") != "0",
-                    store=store if os.path.isabs(store) else None)
+                    store=store if os.path.isabs(store) else None,
+                    trusted=frozenset(env.get("HARNESS_TRUSTED_SHA256", "").lower().replace(",", " ").split()))
 
 
 def read(path=FILE):
@@ -73,7 +74,7 @@ def vouched(data, path, cfg):
     except OSError:
         pass
     sha = digest(data)
-    if cfg.sha256 == sha:
+    if cfg.sha256 == sha or sha in cfg.trusted:
         return "vouched for by whoever started the harness"
     if _approvals(cfg).get(_key(path)) == sha:
         return "you approved this content before"

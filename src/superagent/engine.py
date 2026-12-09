@@ -268,7 +268,7 @@ class Engine:
         try:
             with open(mandate_path, "w", encoding="utf-8") as f:
                 json.dump(self.store.mandate(ticket_id), f)
-            ex.write_ticket_files(ticket["cwd"], mandate_path)
+            executor.trusted_config = ex.write_ticket_files(ticket["cwd"], mandate_path)
             executor.start(ticket["cwd"], ticket["session"])
         except (ex.PreflightError, OSError) as e:
             self.park(ticket_id, f"cannot start: {e}")

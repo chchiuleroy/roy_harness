@@ -153,6 +153,7 @@ class TestQuestions(RealProcess):
         self.exec.stop(force=True)
         self.llm.script[:] = [{"calls": [("run_command", {"command": "echo two"})]}, {"text": "ok"}]
         again = ex.HarnessExecutor(self.exec.cfg, self.harness)
+        again.trusted_config = self.exec.trusted_config     # as the engine does on every launch
         again.start(self.cwd, self.session)
         try:
             sup.wait_for(again.events, "ready")

@@ -786,6 +786,13 @@ class TestMcpEndToEnd(McpBase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
         env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{self.srv.server_address[1]}/v1",
                    HARNESS_STREAM="0", PYTHONUTF8="1")
+        import harness_trust      # this test plays the person who checked the folder's configs
+        try:
+            checked = harness_trust.collect()
+        except ValueError:        # a broken config: refusing it is the harness's own job
+            checked = []
+        env["HARNESS_TRUSTED_SHA256"] = " ".join(
+            harness_trust.harness_instructions.digest(i.data) for i in checked)
         return subprocess.run([sys.executable, "-X", "utf8",
                                os.path.join(HERE, "..", "src", "harness", "harness_vllm.py"),
                                "session.json"], input=stdin_text, capture_output=True,

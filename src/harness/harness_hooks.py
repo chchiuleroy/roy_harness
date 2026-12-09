@@ -205,7 +205,7 @@ def looks_like_a_file(arg):
             or "/" in arg or chr(92) in arg)
 
 
-def _script_args(cfg):
+def script_args(cfg):
     for groups in cfg.groups.values():
         for g in groups:
             for h in g.handlers:
@@ -231,13 +231,13 @@ def canonical(path):
 def protected_paths(cfg, config_path=CONFIG_FILE):
     """Files the model must not write: the hooks config and everything a command
     hook is given as a file (its script); paths that do not exist yet count too."""
-    return {canonical(p) for p in {config_path, *_script_args(cfg)}}
+    return {canonical(p) for p in {config_path, *script_args(cfg)}}
 
 
 def protected_names(cfg):
     """Lower-case file names to refuse inside shell commands (best effort)."""
     names = {CONFIG_FILE}
-    for a in _script_args(cfg):
+    for a in script_args(cfg):
         base = os.path.basename(a).lower()
         if "." in base:
             names.add(base)

@@ -542,7 +542,7 @@ function askCard(v, ev) {
     b.onclick = () => reply(i.value); i.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) reply(i.value); });
     row.append(i, b);
   } else {
-    const y = el("button", "primary", "允許一次"); y.onclick = () => reply("y"); row.append(y);
+    const y = el("button", "primary", ev.remember ? "允許（記住到檔案改變）" : "允許一次"); y.onclick = () => reply("y"); row.append(y);
     if (ev.always) { const a = el("button", "", "永遠允許這條"); a.onclick = () => reply("a"); row.append(a); }
     const n = el("button", "danger", "拒絕"); n.onclick = () => reply("n"); row.append(n);
   }

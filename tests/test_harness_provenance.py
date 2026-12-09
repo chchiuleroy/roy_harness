@@ -588,9 +588,14 @@ class TestClassifierModel(Base):
         self.assertEqual([c.get("model") for c in calls[1:]], ["judge-model", "judge-model"])
 
     def test_the_env_variable_is_read_and_blank_means_unset(self):
-        with open(os.path.join(HERE, "..", "src", "harness", "harness_vllm.py"), encoding="utf-8") as f:
-            src = f.read()
-        self.assertIn('os.environ.get("HARNESS_CLASSIFIER_MODEL", "").strip() or None', src)
+        before = dict(vars(hv))
+        try:
+            for env, want in (({"HARNESS_CLASSIFIER_MODEL": " judge "}, "judge"),
+                              ({"HARNESS_CLASSIFIER_MODEL": "  "}, None), ({}, None)):
+                hv.configure(env)
+                self.assertEqual(hv.CLASSIFIER_MODEL, want, env)
+        finally:
+            vars(hv).update(before)
 
 
 class TestMainWiring(Base):
