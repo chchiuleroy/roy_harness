@@ -6,6 +6,7 @@ fixed in this file, not passed in by the caller: the mode is `safe`, the environ
 checked before every start, the hook vetoes every tool, and no MCP server is configured. A question that the model asks the person (an approval)
 is answered `n`: the model has no tools, so nothing legitimate asks.
 """
+import hashlib
 import json
 import os
 import queue
@@ -24,7 +25,7 @@ HOOK = os.path.join(HERE, "ask_hook.py")
 DEFAULT_HARNESS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "src", "harness", "harness_vllm.py").replace(os.sep, "/")
 SYSTEM_KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "TEMP", "TMP")
 PIN_EMPTY = ("HARNESS_API_KEY", "VLLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HARNESS_DEBUG", "HARNESS_SKILLS_DIRS", "HARNESS_SANDBOX",
-             "VLLM_BASE_URL", "VLLM_MODEL", "HARNESS_ALLOW_HTTP")
+             "VLLM_BASE_URL", "VLLM_MODEL", "HARNESS_ALLOW_HTTP", "HARNESS_TRUSTED_SHA256")
 FORBIDDEN_IN_TICKET_DIR = (".harness_permissions.json", ".harness.env")
 FAILURE_MARK = "model call failed"
 REPLY_CAP = 4000
@@ -72,6 +73,8 @@ def build_env(cfg, parent=None):
         "HARNESS_NOTES": "0",                 # notes are on by default; a question ticket must leave none behind
         "HARNESS_COMPACT_TOKENS": "96000", "HARNESS_KEEP_RECENT": "8", "HARNESS_BACKOFF": "1.0", "HARNESS_EOF_GRACE": "0.0",
         "PYTHONIOENCODING": "utf-8",
+        # nobody is here to look at settings: without this the harness would ask, this runner would answer "n", and "n" starts WITHOUT the veto hook
+        "HARNESS_AGENTS_ASK": "0",
     })
     if cfg.allow_http:
         env["HARNESS_ALLOW_HTTP"] = "1"
@@ -112,13 +115,17 @@ def preflight(cwd, harness_path):
 
 
 def write_ticket_files(cwd, python=None, hook=HOOK):
-    """The two config files the harness reads from its working folder, rewritten on every start. The hook is an exec-form command with absolute paths."""
+    """The two config files the harness reads from its working folder, rewritten on every start. The hook is an exec-form command with absolute paths.
+    -> their hashes, to vouch with: the harness does not run a folder's configs that nobody has checked."""
     python = python or sys.executable
     hooks = {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": python, "args": [hook], "timeout": 30, "onFailure": "block"}]}]}}
-    with open(os.path.join(cwd, ".harness.hooks.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(cwd, ".harness.hooks.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(hooks, f, indent=1)
-    with open(os.path.join(cwd, ".harness.mcp.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(cwd, ".harness.mcp.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump({"servers": {}}, f)
+    # computed from the values, not read back: what is vouched for is what was meant to be written
+    written = (json.dumps(hooks, indent=1), json.dumps({"servers": {}}))
+    return " ".join(hashlib.sha256(text.encode("utf-8")).hexdigest() for text in written)
 
 
 def kill_tree(proc):
@@ -165,9 +172,10 @@ def _lines(pipe):
 def run_once(cfg, cwd, session_file, message):
     """Start a harness child in `cwd`, send ONE message, wait for the end of the turn, stop the child. Returns a RunResult; never raises for a failure of the model."""
     preflight(cwd, cfg.harness_path)
-    write_ticket_files(cwd)
+    env = build_env(cfg)
+    env["HARNESS_TRUSTED_SHA256"] = write_ticket_files(cwd)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.Popen([sys.executable, "-X", "utf8", cfg.harness_path, "--jsonl", session_file], cwd=cwd, env=build_env(cfg),
+    proc = subprocess.Popen([sys.executable, "-X", "utf8", cfg.harness_path, "--jsonl", session_file], cwd=cwd, env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
     events = queue.Queue()
     result = RunResult()

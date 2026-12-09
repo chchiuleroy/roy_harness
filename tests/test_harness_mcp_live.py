@@ -11,6 +11,7 @@ protocol eras meet a real server:
 What this adds over test_harness_mcp.py: the fakes were written by the same person who
 wrote the client, so they can share one misreading of the spec. These servers cannot.
 """
+import hashlib
 import json
 import os
 import socket
@@ -122,7 +123,10 @@ class TestRealModelUsesARealMcpTool(Base):
             json.dump({"servers": {"live": {"type": "stdio", "command": MODERN_PY,
                                             "args": [SERVER, "stdio"], "trust": "always",
                                             "timeout": 60}}}, f)
-        env = dict(os.environ, PYTHONUTF8="1")
+        with open(".harness.mcp.json", "rb") as f:      # the test plays the person who checked it
+            checked = hashlib.sha256(f.read()).hexdigest()
+        env = dict(os.environ, PYTHONUTF8="1", HARNESS_TRUSTED_SHA256=checked,
+                   HARNESS_APPROVALS_FILE=os.path.abspath("approved_instructions.json"))
         p = subprocess.run(
             [sys.executable, "-X", "utf8",
              os.path.join(HERE, "..", "src", "harness", "harness_vllm.py"), "s.json"],

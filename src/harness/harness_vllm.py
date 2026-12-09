@@ -22,8 +22,8 @@ Env: HARNESS_PROVIDER (vllm|llamacpp|sglang|openai|anthropic-compat), HARNESS_BA
      HARNESS_TOOL_DEFER (auto|0|1) and HARNESS_TOOL_DEFER_BYTES (default 12000): MCP tool definitions on demand,
      HARNESS_COMPACT_TOKENS, HARNESS_KEEP_RECENT, HARNESS_STREAM,
      HARNESS_BACKOFF, HARNESS_EOF_GRACE, HARNESS_SANDBOX (JSON list: command prefix),
-     HARNESS_AGENTS_SHA256, HARNESS_AGENTS_ASK, HARNESS_APPROVALS_FILE (see harness_instructions;
-     the real environment only, never .harness.env).
+     HARNESS_AGENTS_SHA256, HARNESS_AGENTS_ASK, HARNESS_APPROVALS_FILE (see harness_instructions),
+     HARNESS_TRUSTED_SHA256 (see harness_trust): the real environment only, never .harness.env.
 Usage: python harness_vllm.py [--jsonl] [session.json]      (slash commands: /help)
        --jsonl: JSON events on stdout, JSON commands on stdin (what harness_gui.py runs)
 """
@@ -55,26 +55,23 @@ import harness_dream               # /dream: proposals to remember, fix or drop 
 import harness_net                 # no-redirect opener + URL policy (same folder)
 import harness_origin              # where a host came from: user's words or tool output
 import harness_instructions        # AGENTS.md: loaded only after its content was checked
+import harness_trust               # the same for .harness.env, hooks and MCP files of a folder
 
 # Read BEFORE `.harness.env`: the working folder must not be able to approve its own AGENTS.md.
 TRUST = harness_instructions.settings()
 
-def _load_local_env():
-    """Read KEY=VALUE lines from a git-ignored `.harness.env` (repo root, then
-    the current directory). Real environment variables always win. Keeps a
-    personal endpoint out of a public repo."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    for path in (os.path.join(here, "..", "..", ".harness.env"), ".harness.env"):
+def _load_local_env(path=os.path.join(harness_trust.OWN_ROOT, harness_trust.ENV_FILE), data=None):
+    """Fill gaps in the environment from a `.harness.env`: real environment variables always win.
+    Keeps a personal endpoint out of a public repo. At import only the checkout's own file is read;
+    a working folder's file is applied by main() after review_folder() let it through."""
+    if data is None:
         try:
-            with open(path, encoding="utf-8") as f:
-                lines = f.read().splitlines()
+            with open(path, "rb") as f:
+                data = f.read()
         except OSError:
-            continue
-        for line in lines:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                os.environ.setdefault(key.strip(), value.strip())
+            return
+    for key, value in harness_trust.parse_env(data.decode("utf-8", "replace")):
+        os.environ.setdefault(key, value)
 
 _load_local_env()
 
@@ -128,15 +125,6 @@ def resolve_config(env):
         raise ValueError(f"{name}: base URL: {e}")
     return name, url.rstrip("/"), model, key
 
-try:
-    PROVIDER, BASE_URL, MODEL, API_KEY = resolve_config(os.environ)
-except ValueError as _e:
-    raise SystemExit(f"config error: {_e}")
-# Which model the layer-3 classifier asks. Unset = the main model (the old behaviour). Same
-# server and key as everything else: a second model has to be served there, and the harness
-# never sends this key to a different URL.
-CLASSIFIER_MODEL = os.environ.get("HARNESS_CLASSIFIER_MODEL", "").strip() or None
-DREAM_MODEL = os.environ.get("HARNESS_DREAM_MODEL", "").strip() or None      # /dream; default: the model in use
 DEFAULT_MAX_ROUNDS = 50
 
 def resolve_max_rounds(env):
@@ -151,11 +139,6 @@ def resolve_max_rounds(env):
     if not (raw.isascii() and raw.isdigit() and int(raw) >= 1):
         raise ValueError(f"HARNESS_MAX_ROUNDS must be a whole number of 1 or more, got {raw!r}")
     return int(raw)
-
-try:
-    MAX_ROUNDS = resolve_max_rounds(os.environ)
-except ValueError as _e:
-    raise SystemExit(f"config error: {_e}")
 
 # Deferred loading of MCP tools: with a big catalog the request carries a menu and a load_tools
 # tool instead of every definition (see deferring()). Core tools are never deferred.
@@ -176,22 +159,41 @@ def resolve_tool_defer(env):
         raise ValueError(f"HARNESS_TOOL_DEFER_BYTES must be a whole number of 1 or more, got {raw!r}")
     return mode, int(raw)
 
+def configure(env=None):
+    """Every setting that comes from the environment. Called at import, and again by main() once a
+    working folder's `.harness.env` may be applied. Raises ValueError for a value it cannot use."""
+    global PROVIDER, BASE_URL, MODEL, API_KEY, CLASSIFIER_MODEL, DREAM_MODEL, MAX_ROUNDS
+    global TOOL_DEFER, DEFER_BYTES, COMPACT_TOKENS, KEEP_RECENT, STREAM, BACKOFF, EOF_GRACE, VISION, MODE
+    env = os.environ if env is None else env
+    PROVIDER, BASE_URL, MODEL, API_KEY = resolve_config(env)
+    # Which model the layer-3 classifier asks. Unset = the main model (the old behaviour). Same
+    # server and key as everything else: a second model has to be served there, and the harness
+    # never sends this key to a different URL.
+    CLASSIFIER_MODEL = env.get("HARNESS_CLASSIFIER_MODEL", "").strip() or None
+    DREAM_MODEL = env.get("HARNESS_DREAM_MODEL", "").strip() or None     # /dream; default: the model in use
+    MAX_ROUNDS = resolve_max_rounds(env)
+    TOOL_DEFER, DEFER_BYTES = resolve_tool_defer(env)
+    COMPACT_TOKENS = int(env.get("HARNESS_COMPACT_TOKENS", "96000"))
+    KEEP_RECENT = int(env.get("HARNESS_KEEP_RECENT", "8"))
+    STREAM = env.get("HARNESS_STREAM", "1") == "1"
+    BACKOFF = float(env.get("HARNESS_BACKOFF", "1.0"))
+    EOF_GRACE = float(env.get("HARNESS_EOF_GRACE", "0" if sys.stdin and sys.stdin.isatty() else "60"))
+    VISION = env.get("HARNESS_VISION", "1" if PROVIDER == "vllm" else "0") == "1"   # see "pictures"
+    MODE = env.get("HARNESS_MODE", "normal")
+
 try:
-    TOOL_DEFER, DEFER_BYTES = resolve_tool_defer(os.environ)
+    configure()
 except ValueError as _e:
-    raise SystemExit(f"config error: {_e}")
+    if not os.path.exists(harness_trust.ENV_FILE):
+        raise SystemExit(f"config error: {_e}")
+    configure({})       # a placeholder: the folder's .harness.env may complete it; main() decides
+
 DEFER_MENU_CHARS = 12_000          # the menu's budget, the same as the skill menu's
 LOADED = set()                     # MCP tool names the model has loaded (main agent, this process)
 TOOLS_DIRTY = [False]              # set by load_tools: the main loop rebuilds its tool list
 MAX_DEPTH = 2                     # ch 7: main=0, child=1, grandchild=2 (no deeper)
 MAX_RESULT_CHARS = 30_000          # ch 6: truncate tool results at the source
-COMPACT_TOKENS = int(os.environ.get("HARNESS_COMPACT_TOKENS", "96000"))
-KEEP_RECENT = int(os.environ.get("HARNESS_KEEP_RECENT", "8"))
-STREAM = os.environ.get("HARNESS_STREAM", "1") == "1"
 MAX_RETRIES = 5
-BACKOFF = float(os.environ.get("HARNESS_BACKOFF", "1.0"))
-EOF_GRACE = float(os.environ.get(
-    "HARNESS_EOF_GRACE", "0" if sys.stdin and sys.stdin.isatty() else "60"))
 MEMORY_FILE = harness_instructions.FILE    # ch 6: project memory, in the system prompt
 MAX_MEMORY_CHARS = 20_000          # it rides along on every request, so it has a ceiling
 MEMORY = ""                        # AGENTS.md as it stood at startup (see system_prompt)
@@ -479,7 +481,6 @@ SUB_EXCLUDED = {"todo_write", "schedule_wakeup", "monitor"}
 # the latest few pictures: one costs thousands of prompt tokens on every later request (about
 # 8,000 for a 4K one on the author's server, measured), and a base64 copy in the session file
 # would be rewritten, fsynced and resent every turn. Only the vllm provider has been tried.
-VISION = os.environ.get("HARNESS_VISION", "1" if PROVIDER == "vllm" else "0") == "1"
 MAX_IMAGE_BYTES = 5_000_000
 MAX_IMAGE_PIXELS = 3840 * 2160
 IMAGES_IN_PROMPT = 3               # the latest pictures are sent again; older ones become a note
@@ -1004,7 +1005,20 @@ def server_cache_status():
 EVENTS = queue.Queue()             # ("line", text) | ("wake", None) | ("eof", None)
 PROMPT_LOCK = threading.RLock()    # one human question at a time (parallel subagents)
 
+_reader = []                       # the thread reading stdin, once there is one
+
+def refuse_to_start(message):
+    """SystemExit for start-up. Once the reader thread is blocked on stdin, an ordinary exit makes
+    CPython abort ("could not acquire lock for stdin") instead of reporting the reason."""
+    if not _reader:
+        raise SystemExit(message)
+    print(message, file=sys.stderr, flush=True)
+    sys.stdout.flush()
+    os._exit(1)                    # nothing is open yet: no session, no MCP server, no hook
+
 def start_reader():
+    if _reader:
+        return
     def pump():
         try:
             if JSONL:                                   # {"type":"user","text":..} | {"type":"answer","rid":..,"text":..}
@@ -1027,7 +1041,8 @@ def start_reader():
                     EVENTS.put(("line", line.rstrip("\r\n")))
         finally:
             EVENTS.put(("eof", None))
-    threading.Thread(target=pump, daemon=True).start()
+    _reader.append(threading.Thread(target=pump, daemon=True))
+    _reader[0].start()
 
 _question_ids = [0]
 
@@ -1294,7 +1309,8 @@ def instruction_change(name, path, args):
 def instruction_names():
     """File names a shell command may not mention: the instructions, their old name, and the
     record of what the person approved."""
-    names = {MEMORY_FILE.lower(), harness_instructions.OLD_FILE.lower(), "approved_instructions.json"}
+    names = {MEMORY_FILE.lower(), harness_instructions.OLD_FILE.lower(), "approved_instructions.json",
+             harness_trust.GRANTS_FILE}
     if TRUST.store:
         names.add(os.path.basename(TRUST.store).lower())
     return names
@@ -1311,7 +1327,7 @@ def memory_protected(path):
     targets = [os.path.join(os.getcwd(), MEMORY_FILE),
                os.path.join(os.getcwd(), harness_instructions.OLD_FILE)]
     if TRUST.store:
-        targets.append(TRUST.store)
+        targets += [TRUST.store, os.path.join(os.path.dirname(TRUST.store), harness_trust.GRANTS_FILE)]
     canon = harness_hooks.canonical(path)
     for target in targets:
         if canon == harness_hooks.canonical(target):
@@ -1328,7 +1344,6 @@ READ_STATE = {}                    # path -> time when the model last read it
 RISKY = ("rm ", "del ", "rmdir", "sudo", "--force", "push", "curl", "wget",
          "> /", "format ")
 MODES = ("safe", "normal", "auto")
-MODE = os.environ.get("HARNESS_MODE", "normal")
 CURRENT_REQUEST = ""               # last human message (what the classifier grounds on)
 PERMS = {"exact": [], "prefix": []}
 SEEN = harness_notes.Seen()        # the text itself, for the quote that `remember` must bring
@@ -1350,21 +1365,16 @@ class _TrackedOrigin(harness_origin.Origin):
 
 ORIGIN = _TrackedOrigin()          # hosts by origin (user's words / tool output) + this turn's actions
 
-def perms_path():
-    return os.path.join(root(), ".harness_permissions.json")
-
 def load_perms():
-    try:
-        with open(perms_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        PERMS["exact"] = list(data.get("exact", []))
-        PERMS["prefix"] = list(data.get("prefix", []))
-    except (OSError, ValueError):
-        pass
+    """Commands the person allowed "always" here, from the record in the home folder."""
+    PERMS.update(harness_trust.load_grants(TRUST, root()))
+    if os.path.exists(harness_trust.OLD_GRANTS_FILE):
+        print(f"  [perms] {harness_trust.OLD_GRANTS_FILE} in this folder is ignored: a file inside "
+              f"the project cannot show who wrote it. Allow the commands again when asked.")
 
 def save_perms():
-    with open(perms_path(), "w", encoding="utf-8") as f:
-        json.dump(PERMS, f, indent=1, ensure_ascii=False)
+    if not harness_trust.save_grants(TRUST, root(), PERMS):
+        print("  [perms] could not save that; it holds for this run only")
 
 def granted(cmd):
     return cmd in PERMS["exact"] or any(cmd.startswith(p) for p in PERMS["prefix"])
@@ -1476,10 +1486,13 @@ def read_only(cmd):
     return bool(words) and words[0].lower() in READ_ONLY_FIRST \
         and not SHELL_META.search(cmd)
 
-def ask_human(what, always=True):
-    options = "y once / a always / N" if always else "y once / N"
+def ask_human(what, always=True, remember=False):
+    """`remember`: a yes outlives this once (until a file changes), so neither the terminal nor
+    the page may offer it as "once"."""
+    options = ("y once / a always / N" if always else
+               "y until a file changes / N" if remember else "y once / N")
     STATS.add("asked_human")
-    ans = (read_answer(what=what, always=always) if JSONL
+    ans = (read_answer(what=what, always=always, remember=remember) if JSONL
            else read_line(f"\n  [approve?] {what}\n  ({options}) > ")).strip().lower()
     if ans == "a" and not always:                       # nothing to remember here
         ans = "y"
@@ -1487,6 +1500,39 @@ def ask_human(what, always=True):
         STATS.add("human_declined")
         return "n"
     return ans
+
+def review_folder():
+    """-> the working folder's settings (.harness.env, hooks, MCP and the scripts they name) that
+    may take effect, and the kinds that may not. All or nothing: a config that was seen before
+    would still run a script that was not. With nobody to ask they are left out, except that hooks
+    stop the start, since one of them may be what holds the model back."""
+    try:
+        items = harness_trust.collect()
+    except harness_hooks.HooksConfigError as e:             # never run with a hook silently off
+        raise SystemExit(f"hooks config error: {e}")
+    except harness_mcp.McpConfigError as e:
+        raise SystemExit(f"mcp config error: {e}")
+    new = harness_trust.unapproved(items, TRUST)
+    if not new:
+        return items, set()
+    kinds = {i.kind for i in items}
+    names = ", ".join(os.path.basename(i.path) for i in new)
+    if TRUST.ask and (JSONL or sys.stdin.isatty()):
+        start_reader()                                      # only now: there is something to answer
+        if ask_human(harness_trust.question(new), always=False, remember=True) != "n":
+            if not harness_trust.remember(new, TRUST):
+                print("  [folder] your yes could not be saved; you will be asked again")
+            return items, set()
+        print(f"  [folder] none of this folder's settings are used (declined): {names}")
+        return [], kinds
+    hashes = " ".join(harness_instructions.digest(i.data) for i in new)
+    how = (f"Start the harness in a terminal to check them, or set HARNESS_TRUSTED_SHA256="
+           f"\"{hashes}\" once you have.")
+    if "hooks" in kinds:
+        raise SystemExit(f"not starting: nobody has checked {names}, and this folder has hooks "
+                         f"that must not be skipped silently. {how}")
+    print(f"  [folder] not used, nobody has checked: {names}. {how}")
+    return [], kinds
 
 def review_memory():
     """-> the instruction text for the system prompt; "" when there is none, or when nobody has
@@ -1515,7 +1561,7 @@ def review_memory():
         if ask_human(f"load {os.path.abspath(MEMORY_FILE)} into the system prompt? Read it first; "
                      f"y is remembered until the file changes.{warning}\n"
                      f"----- {MEMORY_FILE} -----\n{shown}\n----- end of {MEMORY_FILE} -----",
-                     always=False) == "n":
+                     always=False, remember=True) == "n":
             print(f"  [memory] {MEMORY_FILE} NOT loaded (declined)")
             return ""
         why = ("you approved it now" if harness_instructions.remember(data, MEMORY_FILE, TRUST)
@@ -2410,14 +2456,34 @@ def main():
     global SESSION_FILE
     SESSION_FILE = session_file
     SESSION_ID = os.path.basename(session_file)
+    _reader.clear()                     # one reader per main(), however often a process runs it
+    items, refused = review_folder()
+    for item in items:
+        if item.kind == "env":
+            _load_local_env(data=item.data)                 # the bytes that were reviewed
     try:
-        HOOKS = harness_hooks.load()                        # ch 11: ./.harness.hooks.json
+        configure()
+    except ValueError as e:
+        refuse_to_start(f"config error: {e}")
+    reviewed = {i.kind for i in items}
+
+    def usable(kind, name):
+        """Reviewed just now, or the checkout's own. A file that appeared since is neither."""
+        return kind not in refused and (kind in reviewed or harness_trust.is_own(name))
+
+    try:                                                    # ch 11: ./.harness.hooks.json
+        HOOKS = (harness_hooks.load() if usable("hooks", harness_hooks.CONFIG_FILE)
+                 else harness_hooks.EMPTY)
     except harness_hooks.HooksConfigError as e:             # never run with a hook silently off
-        raise SystemExit(f"hooks config error: {e}")
-    try:
-        mcp_cfg = harness_mcp.load()                        # ch 11: ./.harness.mcp.json
+        refuse_to_start(f"hooks config error: {e}")
+    try:                                                    # ch 11: ./.harness.mcp.json
+        mcp_cfg = (harness_mcp.load() if usable("mcp", harness_mcp.CONFIG_FILE)
+                   else harness_mcp.McpConfig({}))
     except harness_mcp.McpConfigError as e:
-        raise SystemExit(f"mcp config error: {e}")
+        refuse_to_start(f"mcp config error: {e}")
+    replaced = harness_trust.changed(items)
+    if replaced:
+        refuse_to_start(f"not starting: changed while it was being checked: {', '.join(replaced)}")
     messages = []
     load_perms()
     if os.path.exists(session_file):                        # resume = file read
@@ -2430,7 +2496,7 @@ def main():
         if repaired:
             print(f"[repaired {repaired} tool call(s) the last run never finished; "
                   f"the model is told they were INTERRUPTED]")
-    MCP =harness_mcp.connect_all(mcp_cfg)                  # a server that fails is skipped
+    MCP = harness_mcp.connect_all(mcp_cfg)                  # a server that fails is skipped
     for line in MCP.describe():
         print(f"  [mcp] {line}")
     for warning in MCP.warnings:
@@ -2455,8 +2521,8 @@ def main():
     if NOTES.enabled:
         NOTES.mark_started()
     fire_session_start()
+    start_reader()                      # unless a question already started it
 
-    start_reader()
     emit("ready", provider=PROVIDER, model=MODEL, cwd=root(), mode=MODE, session=session_file,
          messages=len(messages))
     emit_state()

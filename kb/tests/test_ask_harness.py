@@ -229,6 +229,16 @@ class TestRealHarness(unittest.TestCase):
         self.assertEqual(got.text, "done")
         self.assertEqual(got.asked, 0)
 
+    def test_a_hook_file_nobody_vouched_for_stops_the_child_instead_of_running_without_the_veto(self):
+        """The runner answers every question "n", and "n" to a folder's settings starts the harness without them: the veto would silently be gone."""
+        from unittest import mock
+        real = ask_runner.write_ticket_files
+        with mock.patch.object(ask_runner, "write_ticket_files", lambda cwd: (real(cwd), "")[1]):
+            model, got = self.run_with([{"text": "x"}])
+        self.assertEqual(model.requests, [])
+        self.assertEqual(got.asked, 0)
+        self.assertNotEqual(got.exited, 0)
+
     def test_the_environment_of_the_child_has_no_endpoint_keys_of_the_parent(self):
         os.environ["OPENAI_API_KEY"] = "sk-test-should-not-travel"
         self.addCleanup(os.environ.pop, "OPENAI_API_KEY", None)

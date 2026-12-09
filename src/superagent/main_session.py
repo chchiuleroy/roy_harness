@@ -259,8 +259,9 @@ class MainSession:
             mandate_path = os.path.join(base, "mandate.json")
             with open(mandate_path, "w", encoding="utf-8") as f:
                 json.dump({"root": os.path.realpath(work), "profile": "router"}, f)
-            ex.write_ticket_files(work, mandate_path)
+            hashes = ex.write_ticket_files(work, mandate_path)
             executor = self.factory("main")
+            executor.trusted_config = hashes
             executor.trusted_instructions = written        # our own rules: no person to ask
             executor.start(work, os.path.join(base, "session.json"))
         except (ValueError, OSError, ex.PreflightError) as e:

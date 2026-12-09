@@ -838,7 +838,7 @@ def connect_all(cfg):
 
 
 # ------------------------------------------------- what the model must not edit
-def _spec_files(cfg):
+def spec_files(cfg):
     for spec in cfg.servers.values():
         if spec.type == "stdio":
             yield from (a for a in (spec.command, *spec.args)
@@ -846,12 +846,12 @@ def _spec_files(cfg):
 
 
 def protected_paths(reg):
-    return {harness_hooks.canonical(p) for p in {CONFIG_FILE, *_spec_files(reg.cfg)}}
+    return {harness_hooks.canonical(p) for p in {CONFIG_FILE, *spec_files(reg.cfg)}}
 
 
 def protected_names(reg):
     names = {CONFIG_FILE}
-    for a in _spec_files(reg.cfg):
+    for a in spec_files(reg.cfg):
         base = os.path.basename(a).lower()
         if "." in base:
             names.add(base)

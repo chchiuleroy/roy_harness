@@ -474,7 +474,7 @@ class Registry:
     def delete(self, sid):
         """Stop the session, then remove everything of it that the GUI keeps (conversation, title,
         pictures). False when there is no such session; RuntimeError when it would not stop.
-        Not touched: the project folder, and what the harness keeps per project (notes, permissions)."""
+        Not touched: the project folder, and what the harness keeps per project (notes, allowed commands)."""
         s = self.get(sid)
         if not s:
             return False

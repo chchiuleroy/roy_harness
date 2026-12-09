@@ -9,6 +9,7 @@ the mode is `safe`, the environment is built from a short allow-list plus pinned
 the ticket folder is checked before every start.
 """
 import dataclasses
+import hashlib
 import json
 import os
 import queue
@@ -33,7 +34,7 @@ SYSTEM_KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPE
 PIN_EMPTY = ("HARNESS_API_KEY", "VLLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "HARNESS_DEBUG", "HARNESS_SKILLS_DIRS", "HARNESS_SANDBOX",
              "VLLM_BASE_URL", "VLLM_MODEL", "HARNESS_ALLOW_HTTP",
-             "HARNESS_AGENTS_SHA256", "HARNESS_APPROVALS_FILE")
+             "HARNESS_AGENTS_SHA256", "HARNESS_APPROVALS_FILE", "HARNESS_TRUSTED_SHA256")
 
 FORBIDDEN_IN_TICKET_DIR = (".harness_permissions.json", ".harness.env")
 
@@ -123,16 +124,20 @@ def preflight(cwd, harness_path=HARNESS_PATH):
 def write_ticket_files(cwd, mandate_path, python=None, mandate_hook=MANDATE_HOOK):
     """The two config files the harness reads from its working folder. Rewritten on every
     start. The hook is an exec-form command with absolute paths: no PATH lookup, no
-    environment variable needed to find the mandate."""
+    environment variable needed to find the mandate. -> their hashes, for the executor to vouch
+    with: the harness does not run a folder's configs that nobody has checked."""
     python = python or sys.executable
     hooks = {"hooks": {"PreToolUse": [{"hooks": [{
         "type": "command", "command": python,
         "args": [mandate_hook, "--mandate", mandate_path],
         "timeout": 30, "onFailure": "block"}]}]}}
-    with open(os.path.join(cwd, ".harness.hooks.json"), "w", encoding="utf-8") as f:
-        json.dump(hooks, f, indent=1)
-    with open(os.path.join(cwd, ".harness.mcp.json"), "w", encoding="utf-8") as f:
-        json.dump({"servers": {}}, f)
+    hashes = []
+    for name, config in ((".harness.hooks.json", hooks), (".harness.mcp.json", {"servers": {}})):
+        data = json.dumps(config, indent=1).encode("utf-8")
+        with open(os.path.join(cwd, name), "wb") as f:
+            f.write(data)
+        hashes.append(hashlib.sha256(data).hexdigest())
+    return " ".join(hashes)
 
 
 def kill_tree(proc):
@@ -162,6 +167,7 @@ class HarnessExecutor:
     def __init__(self, cfg, harness_path=HARNESS_PATH):
         self.cfg, self.harness_path = cfg, harness_path
         self.trusted_instructions = ""      # sha256 of an AGENTS.md that superagent wrote itself
+        self.trusted_config = ""            # and of the config files it wrote (write_ticket_files)
         self.events = queue.Queue()
         self._seq = 0                       # every event gets the next number as it is queued
         self._seq_lock = threading.Lock()
@@ -185,6 +191,7 @@ class HarnessExecutor:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         env = build_env(self.cfg)
         env["HARNESS_AGENTS_SHA256"] = self.trusted_instructions
+        env["HARNESS_TRUSTED_SHA256"] = self.trusted_config
         proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", self.harness_path, "--jsonl", session_file],
             cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

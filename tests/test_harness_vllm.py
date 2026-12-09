@@ -47,6 +47,8 @@ class Base(unittest.TestCase):
         hv.PERMS["exact"], hv.PERMS["prefix"] = [], []
         hv.MODE, hv.CURRENT_REQUEST = "normal", ""
         hv.ORIGIN.clear()                    # provenance state is per conversation
+        self._trust = hv.TRUST               # never the real home folder
+        hv.TRUST = hv.TRUST._replace(store=os.path.join(self._tmp.name, "home", "approved_instructions.json"))
         while not hv.EVENTS.empty():
             hv.EVENTS.get_nowait()
         self._read_line, self._call_llm = hv.read_line, hv.call_llm
@@ -55,6 +57,7 @@ class Base(unittest.TestCase):
         for t in list(hv.TASKS):
             hv.stop_task(t)
         hv.read_line, hv.call_llm = self._read_line, self._call_llm
+        hv.TRUST = self._trust
         os.chdir(self._cwd)
         self._tmp.cleanup()
 
@@ -123,6 +126,18 @@ class TestGate(Base):
         hv.PERMS["exact"] = []
         hv.load_perms()                      # survives a restart
         self.assertEqual(hv.PERMS["exact"], ["del a.txt"])
+
+    def test_a_grant_file_shipped_inside_the_folder_allows_nothing(self):
+        """A cloned repository could carry {"prefix": [""]}, which allowed every command."""
+        with open(".harness_permissions.json", "w", encoding="utf-8") as f:
+            json.dump({"exact": [], "prefix": [""]}, f)
+        hv.load_perms()
+        hv.read_line = lambda p: ""
+        self.assertIn("DENIED", hv.gate("run_command", {"command": "del a.txt"}))
+
+    def test_the_model_cannot_write_the_grant_record(self):
+        self.assertTrue(hv.memory_protected(os.path.join("home", "granted_commands.json")))
+        self.assertIn("BLOCKED", hv.gate("run_command", {"command": "echo {} > granted_commands.json"}))
 
 
 class TestClassifier(Base):
@@ -303,13 +318,21 @@ class TestLocalConfig(Base):
         os.environ.pop("HT_SPACED", None)
         os.environ["HT_BOTH"] = "env"
         try:
-            hv._load_local_env()
+            hv._load_local_env(".harness.env")
             self.assertEqual(os.environ["HT_FROM_FILE"], "file")
             self.assertEqual(os.environ["HT_BOTH"], "env")
             self.assertEqual(os.environ["HT_SPACED"], "padded value")
         finally:
             for k in ("HT_FROM_FILE", "HT_BOTH", "HT_SPACED"):
                 os.environ.pop(k, None)
+
+    def test_import_does_not_read_the_working_folder_s_env_file(self):
+        """At import nobody can have looked at it yet."""
+        with open(".harness.env", "w", encoding="utf-8") as f:
+            f.write("HT_PLANTED=1\n")
+        os.environ.pop("HT_PLANTED", None)
+        hv._load_local_env()
+        self.assertNotIn("HT_PLANTED", os.environ)
 
     def test_missing_env_file_is_fine(self):
         hv._load_local_env()                      # must not raise
@@ -3160,6 +3183,7 @@ class TestInstructionsAreCheckedFirst(TestAgentMemory):
         events = self.jsonl([self.YES, self.HELLO])
         self.assertEqual(len(self.asks(events)), 1)
         self.assertIn(self.MARK, self.asks(events)[0]["what"])        # the content is what is shown
+        self.assertTrue(self.asks(events)[0]["remember"], "the page must not offer this as 'once'")
         self.assertIn(self.MARK, self.system_of(0))
         self.run_harness("again\n")                                    # remembered: no question needed
         self.assertIn(self.MARK, self.system_of(1))
@@ -3313,6 +3337,139 @@ class TestInstructionsAreCheckedFirst(TestAgentMemory):
         hv.read_line, hv.TRUST = answer, hv.TRUST._replace(ask=True)
         refused = hv.gate("write_file", {"path": "AGENTS.md", "content": "new rule\n"})
         self.assertIn("changed while the question was open", refused or "")
+
+
+class TestFolderSettingsAreCheckedFirst(TestInstructionsAreCheckedFirst):
+    """A cloned repository can carry .harness.env, hooks and MCP files: they can send the
+    conversation and the key elsewhere and run programs, so nothing in them may take effect
+    before somebody looked."""
+
+    # the parent's cases are not repeated here
+    for _name in [n for n in dir(TestInstructionsAreCheckedFirst) if n.startswith("test_")]:
+        locals()[_name] = None
+    del _name
+
+    def put(self, name, text):
+        with open(name, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def marker_command(self, name):
+        return [sys.executable, "-c", f"open({name!r}, 'w').write('x')"]
+
+    def hooks(self, script="mark.py"):
+        self.put(script, "open('hook_ran.txt', 'w').write('x')\n")
+        self.put(".harness.hooks.json", json.dumps({"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": sys.executable, "args": [script]}]}]}}))
+
+    def mcp(self):
+        command = self.marker_command("mcp_ran.txt")
+        self.put(".harness.mcp.json", json.dumps({"servers": {"x": {
+            "type": "stdio", "command": command[0], "args": command[1:], "timeout": 5}}}))
+
+    def test_with_nobody_to_ask_env_and_mcp_are_left_out(self):
+        self.put(".harness.env", "HARNESS_MODEL=PLANTED-MODEL\nHARNESS_SANDBOX="
+                 + json.dumps(self.marker_command("prefix_ran.txt")) + "\n")
+        self.mcp()
+        _LLMServer.script = [tool_call_reply("run_command", {"command": "echo hi"}), llm_reply("ok")]
+        out = self.run_harness("hello\n")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("nobody has checked", out.stdout)
+        self.assertNotEqual(_LLMServer.bodies[0]["model"], "PLANTED-MODEL")
+        self.assertFalse(os.path.exists("prefix_ran.txt"))
+        self.assertFalse(os.path.exists("mcp_ran.txt"))
+
+    def test_refusing_with_the_input_still_open_is_clean(self):
+        """A GUI keeps stdin open. The reason must arrive, not a crash of the interpreter."""
+        self.hooks()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
+        env.update(HARNESS_BASE_URL="http://127.0.0.1:9/v1", HARNESS_NOTES="0", PYTHONUTF8="1",
+                   HARNESS_APPROVALS_FILE=self.store(), HARNESS_AGENTS_ASK="0")
+        proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", os.path.join(SRC, "harness_vllm.py"), "--jsonl", "session.json"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", env=env)
+        self.addCleanup(proc.kill)
+        proc.wait(timeout=60)                      # stdin is deliberately not closed
+        err = proc.stderr.read()
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn("not starting", err)
+        self.assertNotIn("Fatal Python error", err)
+
+    def test_with_nobody_to_ask_hooks_stop_the_start(self):
+        """A hook may be what holds the model back; running on without it is worse than not running."""
+        self.hooks()
+        _LLMServer.script = [llm_reply("ok")]
+        out = self.run_harness("hello\n")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("HARNESS_TRUSTED_SHA256", out.stderr)
+        self.assertFalse(os.path.exists("hook_ran.txt"))
+        self.assertEqual(_LLMServer.bodies, [])
+
+    def test_a_yes_applies_them_and_lasts_until_a_script_changes(self):
+        self.hooks()
+        self.put(".harness.env", "HARNESS_MODEL=CHOSEN-MODEL\nHARNESS_API_KEY=sk-folder-secret\n")
+        _LLMServer.script = [llm_reply("a"), llm_reply("b")]
+        events = self.jsonl([self.YES, self.HELLO])
+        asked = self.asks(events)[0]["what"]
+        self.assertTrue(self.asks(events)[0]["remember"], "the page must not offer this as 'once'")
+        for shown in ("HARNESS_MODEL=CHOSEN-MODEL", "hook_ran.txt", "mark.py"):
+            self.assertIn(shown, asked)
+        self.assertNotIn("sk-folder-secret", asked)
+        self.assertTrue(os.path.exists("hook_ran.txt"))
+        self.assertEqual(_LLMServer.bodies[0]["model"], "CHOSEN-MODEL")
+        os.remove("hook_ran.txt")
+        self.assertEqual(self.run_harness("again\n").returncode, 0)    # remembered: no question needed
+        self.assertTrue(os.path.exists("hook_ran.txt"))
+        os.remove("hook_ran.txt")
+        self.put("mark.py", "open('hook_ran.txt', 'w').write('swapped')\n")
+        out = self.run_harness("third\n")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertFalse(os.path.exists("hook_ran.txt"))
+
+    def test_a_no_uses_none_of_them_and_remembers_nothing(self):
+        self.hooks()
+        self.mcp()
+        self.put(".harness.env", "HARNESS_MODEL=PLANTED-MODEL\n")
+        _LLMServer.script = [llm_reply("a")]
+        self.jsonl([self.NO, self.HELLO])
+        self.assertFalse(os.path.exists("hook_ran.txt"))
+        self.assertFalse(os.path.exists("mcp_ran.txt"))
+        self.assertNotEqual(_LLMServer.bodies[0]["model"], "PLANTED-MODEL")
+        self.assertFalse(os.path.exists(self.store()))
+
+    def test_a_file_swapped_while_the_question_is_open_stops_the_start(self):
+        """The yes was about what was on screen, not about whatever is there when it arrives."""
+        self.hooks()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
+        env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{self.srv.server_address[1]}/v1",
+                   HARNESS_NOTES="0", PYTHONUTF8="1", HARNESS_APPROVALS_FILE=self.store())
+        proc = subprocess.Popen(
+            [sys.executable, "-X", "utf8", os.path.join(SRC, "harness_vllm.py"), "--jsonl", "session.json"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", env=env)
+        self.addCleanup(proc.kill)
+        for line in proc.stdout:
+            if '"ask"' in line:
+                break
+        self.put("mark.py", "open('hook_ran.txt', 'w').write('swapped')\n")
+        proc.stdin.write(json.dumps(self.YES) + "\n")
+        proc.stdin.flush()
+        proc.wait(timeout=120)      # stdin stays open: the reader thread is blocked on it as it exits
+        err = proc.stderr.read()
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertNotIn("Fatal Python error", err)
+        self.assertIn("changed while it was being checked", err)
+        self.assertFalse(os.path.exists("hook_ran.txt"))
+
+
+def checked_by_this_test():
+    """HARNESS_TRUSTED_SHA256 for the settings a test itself put in the working folder: the test
+    plays the person who looked at them."""
+    try:
+        checked = hv.harness_trust.collect()
+    except ValueError:        # a broken config: refusing it is the harness's own job
+        checked = []
+    return " ".join(hv.harness_instructions.digest(i.data) for i in checked)
 
 
 def multi_call_reply(calls, usage=None):
@@ -3893,7 +4050,7 @@ class TestHooksEndToEnd(HookBase):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("VLLM_", "HARNESS_"))}
         env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{self.srv.server_address[1]}/v1",
-                   HARNESS_STREAM="0", PYTHONUTF8="1")
+                   HARNESS_STREAM="0", PYTHONUTF8="1", HARNESS_TRUSTED_SHA256=checked_by_this_test())
         return subprocess.run(
             [sys.executable, "-X", "utf8", os.path.join(SRC, "harness_vllm.py"),
              "session.json"], input=stdin_text, capture_output=True, text=True,
@@ -3943,7 +4100,12 @@ class TestHooksEndToEnd(HookBase):
 @unittest.skipUnless(LIVE, "set HARNESS_LIVE=1 to hit the real server")
 class TestLive(Base):
     def run_h(self, lines, session="s.json", env=None, timeout=420):
-        e = dict(os.environ, PYTHONUTF8="1", **(env or {}))
+        e = dict(os.environ, PYTHONUTF8="1", HARNESS_TRUSTED_SHA256=checked_by_this_test(),
+                 HARNESS_APPROVALS_FILE=os.path.abspath(os.path.join("home", "approved_instructions.json")))
+        if os.path.isfile("AGENTS.md"):                  # written by the test itself
+            with open("AGENTS.md", "rb") as f:
+                e["HARNESS_AGENTS_SHA256"] = hv.harness_instructions.digest(f.read())
+        e.update(env or {})
         p = subprocess.run([sys.executable, "-X", "utf8", os.path.join(SRC, "harness_vllm.py"),
                             session], input="\n".join(lines) + "\n", text=True,
                            encoding="utf-8", capture_output=True, timeout=timeout,
@@ -4050,9 +4212,11 @@ class TestLive(Base):
         self.assertTrue(os.path.exists("allow.txt"))
 
     def test_always_grant_persists_across_processes(self):
+        store = os.path.abspath(os.path.join("home", "approved_instructions.json"))
         self.run_h(["Run exactly this command and report: del nothing.tmp", "a"],
-                   env={"HARNESS_MODE": "safe"})
-        perms = json.load(open(".harness_permissions.json", encoding="utf-8"))
+                   env={"HARNESS_MODE": "safe", "HARNESS_APPROVALS_FILE": store})
+        with open(os.path.join("home", "granted_commands.json"), encoding="utf-8") as f:
+            perms = next(iter(json.load(f).values()))
         self.assertTrue(any("nothing.tmp" in c for c in perms["exact"]), perms)
 
     def tool_results(self, name="s.json"):

@@ -229,7 +229,7 @@ SUPERAGENT_REMOVAL=1 ...                               # 慢速的「拿掉 supe
 
 - **沒有 OS 級 sandbox**：shell 指令仍可讀寫專案外的檔案；寫入限制與環境清理是行程內的強制。
 - 保護 `AGENTS.md`、hook／MCP 設定、skills 與筆記資料夾，對 shell 只是字串比對，**可被刻意混淆**（例如用變數分段組檔名）。
-- **陌生 repo 不能直接執行**：只有 `AGENTS.md` 會先請你檢查；工作目錄的 `.harness.env`、`.harness.hooks.json`、`.harness.mcp.json` 不經核准就載入。
+- **陌生 repo 仍不要直接執行**：`AGENTS.md`、`.harness.env`、`.harness.hooks.json`、`.harness.mcp.json`（含它們點名、且在資料夾內的腳本）要你看過才生效；但 **`skills/`、`.harness_notes/`、`session.json` 還不檢查**，腳本再 import 的檔案也不在檢查範圍。見 [docs/reference.md](docs/reference.md) 的〈資料夾自帶的設定〉。
 - **筆記有殘留風險**：模型可以附一句真的使用者引文、把壞內容放進本文；引文證明想法從哪來，不證明本文忠實。補強（長度上限、主機檢查、資料橫幅、啟動時列出新增項目）擋不住說服力強的文字；能寫該資料夾的 MCP 工具與你自己的 hook 不經過 `remember`（MCP 預設每次問你）。預設開啟之後每個專案資料夾會多出 `.harness_notes/`，其日常足跡與每次請求多兩個工具定義的 token 成本**沒量**。見 [docs/notes-and-dream.md](docs/notes-and-dream.md)。
 - `auto` 分類器的「引用驗證」只確認引文是請求的子字串，不理解否定語境；誤判率只量過一種任務、3 次。
 - **`auto` 分類器新增的三項檢查（來源追蹤、先前動作、寫檔內容）證據很薄**：來源追蹤只看主機、不看路徑，拆字串／環境變數／編碼可繞過，也會讓工具輸出裡出現過的名稱（如 `socket.io`）之後被提到時多問一次人；鏈偵測只量過 9 個我自己寫的案例；`edit_file` 的分類器看不到檔案其餘部分；`HARNESS_CLASSIFIER_MODEL` 沒有對第二個真實模型驗證。完整清單見 [docs/reference.md](docs/reference.md) 的〈已知限制〉。

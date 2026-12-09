@@ -140,9 +140,9 @@ class RealProcess(unittest.TestCase):
         if mandate:
             with open(self.mandate, "w", encoding="utf-8") as f:
                 json.dump({"ticket_id": 1, "root": os.path.realpath(self.cwd)}, f)
-        if files:
-            ex.write_ticket_files(self.cwd, self.mandate)
+        hashes = ex.write_ticket_files(self.cwd, self.mandate) if files else ""
         self.exec = ex.HarnessExecutor(cfg_for(self.llm), self.harness)
+        self.exec.trusted_config = hashes
         self.exec.start(self.cwd, self.session)
         ev, _ = sup.wait_for(self.exec.events, "ready")
         return ev

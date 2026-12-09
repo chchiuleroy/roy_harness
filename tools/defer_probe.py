@@ -12,6 +12,7 @@ A run counts only if the harness's own [stats] line shows every required tool wa
 import argparse
 import collections
 import concurrent.futures as cf
+import hashlib
 import json
 import os
 import re
@@ -41,7 +42,10 @@ def run_one(n, mode, task, run):
         cfg = {"servers": {"svc": {"type": "stdio", "command": sys.executable, "args": [SERVER], "trust": "always", "env": ["FAKE_MCP_ERA", "FILL_N"]}}}
         with open(os.path.join(wd, ".harness.mcp.json"), "w", encoding="utf-8") as f:
             json.dump(cfg, f)
-        env = dict(os.environ, FAKE_MCP_ERA="legacy", FILL_N=str(n), HARNESS_TOOL_DEFER=mode, HARNESS_EOF_GRACE="5", PYTHONUTF8="1")
+        with open(os.path.join(wd, ".harness.mcp.json"), "rb") as f:     # written just above: without vouching the harness leaves it out
+            checked = hashlib.sha256(f.read()).hexdigest()
+        env = dict(os.environ, FAKE_MCP_ERA="legacy", FILL_N=str(n), HARNESS_TOOL_DEFER=mode, HARNESS_EOF_GRACE="5", PYTHONUTF8="1",
+                   HARNESS_TRUSTED_SHA256=checked)
         p = subprocess.run([sys.executable, "-X", "utf8", HARNESS, os.path.join(wd, "s.json")], input="/mcp\n" + prompt + "\n", capture_output=True,
                            text=True, encoding="utf-8", errors="replace", cwd=wd, env=env, timeout=900)
     finally:
