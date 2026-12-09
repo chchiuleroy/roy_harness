@@ -16,6 +16,7 @@ SKILL.md is read with a small YAML-subset parser (plain, quoted, folded `>` and 
 restriction from them is enforced.
 """
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -116,6 +117,7 @@ class Skill:
     description: str
     folder: str                 # as found (may be a link)
     path: str                   # its SKILL.md
+    digest: str = ""            # sha256 of the bytes read at start-up
 
 
 def _inside(real, roots):
@@ -134,8 +136,8 @@ def _identity(path):
     return (st.st_dev, st.st_ino) if st.st_ino else None
 
 
-def _read_text(path):
-    """-> (text, None) or (None, reason)."""
+def _read_raw(path):
+    """-> (bytes, None) or (None, reason)."""
     try:
         with open(path, "rb") as f:
             raw = f.read(MAX_FILE + 1)
@@ -143,6 +145,11 @@ def _read_text(path):
         return None, f"cannot read: {e}"
     if len(raw) > MAX_FILE:
         return None, f"file is larger than {MAX_FILE} bytes"
+    return raw, None
+
+
+def _decode(raw):
+    """-> (text, None) or (None, reason)."""
     try:
         return raw.decode("utf-8-sig"), None
     except UnicodeDecodeError:
@@ -179,11 +186,17 @@ class Registry:
         if not (_inside(folder_real, self.roots) and _inside(file_real, self.roots)):
             return (f"ERROR: skill {skill.name} now resolves outside the skills folders "
                     f"(its folder or SKILL.md was replaced by a link); refusing to load it")
-        text, why = _read_text(file_real)            # open what was checked, not the link
-        if text is None:
+        raw, why = _read_raw(file_real)              # open what was checked, not the link
+        if raw is None:
             return f"ERROR: skill {skill.name}: {why}"
         if harness_hooks.canonical(skill.path) != file_real:   # swapped while reading
             return f"ERROR: skill {skill.name} changed while it was being read; refusing it"
+        if hashlib.sha256(raw).hexdigest() != skill.digest:
+            return (f"ERROR: skill {skill.name} changed since the harness started; refusing it "
+                    f"(restart the harness to check the new content)")
+        text, why = _decode(raw)
+        if text is None:
+            return f"ERROR: skill {skill.name}: {why}"
         body = parse_frontmatter(text)[1].strip("\n")
         if len(body) > MAX_BODY:
             body = (body[:MAX_BODY] + f"\n... [truncated {len(body) - MAX_BODY} more chars; "
@@ -194,14 +207,19 @@ class Registry:
 EMPTY = Registry()
 
 
-def load_all(dirs=None):
-    """Scan the skills folders (default: HARNESS_SKILLS_DIRS, else ./skills). One broken
+def configured_dirs(value):
+    """HARNESS_SKILLS_DIRS -> the folders to scan; ./skills when it is unset or empty."""
+    return [d for d in value.split(os.pathsep) if d.strip()] if value else ["skills"]
+
+
+def load_all(dirs=None, check=None):
+    """Scan the skills folders (default: HARNESS_SKILLS_DIRS, else ./skills). `check(path, bytes)`
+    says whether a SKILL.md may be used at all (see harness_trust). One broken
     skill is skipped with a warning; it never stops the others. Everything is validated
     first; the count and menu limits are then applied in global alphabetical order, so
     the order of the folders does not decide which skills survive."""
     if dirs is None:
-        env = os.environ.get("HARNESS_SKILLS_DIRS")
-        dirs = [d for d in env.split(os.pathsep) if d.strip()] if env else ["skills"]
+        dirs = configured_dirs(os.environ.get("HARNESS_SKILLS_DIRS"))
     reg = Registry()
     reg.roots = [harness_hooks.canonical(d) for d in dirs]
     reg.root_ids = {i for i in (_identity(d) for d in dirs) if i}
@@ -233,7 +251,11 @@ def load_all(dirs=None):
                                     f"letters, digits, '.', '_' or '-', not starting with one "
                                     f"of the last three")
                 continue
-            text, why = _read_text(harness_hooks.canonical(md))
+            raw, why = _read_raw(harness_hooks.canonical(md))
+            if raw is not None and check is not None and not check(md, raw):
+                reg.warnings.append(f"skipped {name}: nobody has checked its SKILL.md")
+                continue
+            text, why = _decode(raw) if raw is not None else (None, why)
             if text is None:
                 reg.warnings.append(f"skipped {name}: {why}")
                 continue
@@ -250,7 +272,7 @@ def load_all(dirs=None):
                 reg.warnings.append(f"skipped {name} from {root}: a skill with that name "
                                     f"was already loaded from {found[name].folder}")
                 continue
-            found[name] = Skill(name, description, folder, md)
+            found[name] = Skill(name, description, folder, md, hashlib.sha256(raw).hexdigest())
     names = sorted(found)
     if len(names) > MAX_SKILLS:
         reg.warnings.append(f"stopped at the limit of {MAX_SKILLS} skills; "

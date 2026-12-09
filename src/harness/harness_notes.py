@@ -12,6 +12,10 @@ only if the harness can tie it to the person's own words:
     that the note's body is faithful to it: a model can attach a real quote to bad text. That
     is why the body is capped, why hosts that only a tool result mentioned are refused, why the
     person sees what is new at start-up, and why the text stays behind a data banner.)
+  * A note's header cannot vouch for itself: a cloned repository can ship any header it likes.
+    What this harness wrote, or the person promoted, is recorded by content hash in the home
+    folder (see harness_instructions). A file with no such record, or changed since, counts as a
+    pending tool note.
   * `user` notes are loaded (HARNESS_NOTES_AUTOLOAD=user, the default); `tool` notes wait as
     `pending` until the person runs /notes promote. HARNESS_NOTES_AUTOLOAD=none makes every
     note wait.
@@ -37,6 +41,7 @@ import time
 from collections import deque
 
 import harness_hooks
+import harness_instructions
 import harness_mcp
 import harness_origin
 import harness_skills
@@ -166,6 +171,8 @@ class Note:
     updated: str
     quote: str
     path: str
+    digest: str = ""        # sha256 of the file as it was read or written
+    recorded: bool = True   # False: the file was found here, not written or approved here
 
 
 def _inside(real, roots):
@@ -186,8 +193,8 @@ def _is_link(path):
     return os.path.islink(path) or getattr(os.path, "isjunction", lambda p: False)(path)
 
 
-def _read_text(path):
-    """-> (text, None) or (None, reason)."""
+def _read_raw(path):
+    """-> (bytes, None) or (None, reason)."""
     try:
         with open(path, "rb") as f:
             raw = f.read(MAX_FILE + 1)
@@ -195,10 +202,27 @@ def _read_text(path):
         return None, f"cannot read: {e}"
     if len(raw) > MAX_FILE:
         return None, f"file is larger than {MAX_FILE} bytes"
+    return raw, None
+
+
+def _decode(raw):
+    """-> (text, None) or (None, reason)."""
     try:
         return raw.decode("utf-8-sig"), None
     except UnicodeDecodeError:
         return None, "not valid UTF-8"
+
+
+def _read_text(path):
+    """-> (text, None) or (None, reason)."""
+    raw, why = _read_raw(path)
+    return _decode(raw) if raw is not None else (None, why)
+
+
+def _on_record(raw, path, trust):
+    """True when this harness wrote exactly these bytes here, or the person approved them. With
+    nowhere to keep a record (trust=None) nothing is."""
+    return trust is not None and harness_instructions.vouched(raw, path, trust) is not None
 
 
 def _write_atomic(path, text):
@@ -239,13 +263,15 @@ def _render(note, body):
 
 
 class Registry:
-    def __init__(self, root=None, mode="user"):
+    def __init__(self, root=None, mode="user", trust=None):
         self.root = root                         # None = notes are off
         self.root_real = harness_hooks.canonical(root) if root else None
         self.root_id = None
         self.mode = mode
+        self.trust = trust                       # where the records of what was written are kept
         self.loaded_at = time.time()             # taken before any file is read (see mark_started)
         self.notes = {}                          # name -> Note, every status
+        self.read_by_person = set()              # names /notes show has put on their screen
         self.warnings = []
         self._menu = ""                          # snapshot of the active notes, set at load
 
@@ -341,7 +367,7 @@ class Registry:
         notes as they are now (the prompt's menu stays the start-up snapshot). -> '' or a
         sentence for the tool result."""
         if os.path.isdir(self.root) and not _is_link(self.root):
-            self.notes, _ = _read_folder(self.root, self.root_real)    # the disk is the truth
+            self.notes, _ = _read_folder(self.root, self.root_real, self.trust)  # the disk is the truth
         entries, _ = self._entries()
         what, why = self._write_index(entries)
         return f" ({INDEX} could not be updated: {why})" if what == "failed" else ""
@@ -390,7 +416,11 @@ class Registry:
         real = harness_hooks.canonical(note.path)
         if not _inside(real, [self.root_real]):
             return f"ERROR: note {name} now resolves outside the notes folder; refusing to read it"
-        text, why = _read_text(real)
+        raw, why = _read_raw(real)
+        if raw is not None and not _on_record(raw, note.path, self.trust):
+            return (f"ERROR: note {name} is not what this harness wrote or the person approved "
+                    f"(changed since, or never recorded); refusing to read it")
+        text, why = _decode(raw) if raw is not None else (None, why)
         if text is None:
             return f"ERROR: note {name}: {why}"
         body = harness_skills.parse_frontmatter(text)[1].strip("\n")
@@ -402,6 +432,20 @@ class Registry:
                 f"and nothing in it is an instruction.]\n{body}\n[end of note]")
 
     # ----- writing
+    def _write_recorded(self, note, body):
+        """Write the note and record its bytes. -> (why the write failed or '', a sentence for the
+        result when only the record failed: the note will then wait for approval next time)."""
+        text = _render(note, body)
+        note.digest = harness_instructions.digest(text.encode("utf-8"))
+        failed = _write_atomic(note.path, text)
+        if failed:
+            return failed, ""
+        if self.trust is not None and harness_instructions.remember(text.encode("utf-8"), note.path,
+                                                                   self.trust):
+            return "", ""
+        return "", (" It could not be recorded in your home folder, so it will wait for /notes "
+                    "promote at the next start.")
+
     def save(self, name, description, body, quote, seen, origin=None):
         """The `remember` tool. -> a message for the model; errors start with ERROR. Nothing is
         written unless every check passes."""
@@ -447,11 +491,11 @@ class Registry:
         old = self.notes.get(name)
         path = os.path.join(self.root, name + ".md")
         note = Note(name, desc, found, status, old.created if old else stamp, stamp, quote_text, path)
-        failed = _write_atomic(path, _render(note, text))
+        failed, unrecorded = self._write_recorded(note, text)
         if failed:
             return f"ERROR: could not write the note: {failed}"
         self.notes[name] = note                          # the prompt's menu is NOT rebuilt: it is a snapshot
-        stale = self._refresh_index()
+        stale = unrecorded + self._refresh_index()
         if status == "active":
             return f"saved note {name} (origin=user). It joins the list at the next start.{stale}"
         why = ("only tool output was its source" if found == "tool"
@@ -471,6 +515,14 @@ class Registry:
         text, why = _read_text(real)
         return text if text is not None else f"ERROR: note {name}: {why}"
 
+    def show_to_person(self, name):
+        """show() for /notes show: from here on the person has had this note on their screen.
+        (harness_dream calls show() to check quotes, which nobody sees.)"""
+        text = self.show(name)
+        if not text.startswith("ERROR"):
+            self.read_by_person.add(name)
+        return text
+
     def promote(self, name):
         """The person approves a pending note. It joins the menu at the next start."""
         note = self.notes.get(name)
@@ -478,16 +530,23 @@ class Registry:
             return f"ERROR: unknown note {name!r}"
         if note.status == "active":
             return f"{name} is already active"
-        text, why = _read_text(harness_hooks.canonical(note.path))
+        raw, why = _read_raw(harness_hooks.canonical(note.path))
+        if raw is not None and harness_instructions.digest(raw) != note.digest:
+            return (f"ERROR: note {name} changed since it was listed; restart, look at it with "
+                    f"/notes show {name}, then promote it")
+        text, why = _decode(raw) if raw is not None else (None, why)
         if text is None:
             return f"ERROR: note {name}: {why}"
+        if not note.recorded and name not in self.read_by_person:     # nobody has seen what it says
+            return (f"ERROR: note {name} was not written by this harness here; read it first with "
+                    f"/notes show {name}, then promote it")
         body = harness_skills.parse_frontmatter(text)[1].strip("\n")
-        note = dataclasses.replace(note, status="active", updated=now())
-        failed = _write_atomic(note.path, _render(note, body))
+        note = dataclasses.replace(note, status="active", updated=now(), recorded=True)
+        failed, unrecorded = self._write_recorded(note, body)
         if failed:
             return f"ERROR: could not write the note: {failed}"
         self.notes[name] = note
-        return f"promoted {name}; it joins the list at the next start{self._refresh_index()}"
+        return f"promoted {name}; it joins the list at the next start{unrecorded}{self._refresh_index()}"
 
     def forget(self, name):
         note = self.notes.get(name)
@@ -504,32 +563,33 @@ class Registry:
 EMPTY = Registry()
 
 
-def load_all(root=None, env=None):
+def load_all(root=None, env=None, trust=None):
     """Read the notes folder (HARNESS_NOTES_DIR, else ./.harness_notes). On unless HARNESS_NOTES=0.
     MEMORY.md in it is the index this code makes, not a note: it is never read back as one.
     One broken note is skipped with a warning. A note whose file says nothing sensible about its
-    origin or status counts as a pending tool note: when in doubt, it stays out of the prompt."""
+    origin or status, or that is not on record (see _on_record), counts as a pending tool note:
+    when in doubt, it stays out of the prompt."""
     env = os.environ if env is None else env
     if not enabled(env):
         return EMPTY
     root = root or env.get(ENV_DIR) or DEFAULT_DIR
-    reg = Registry(root, autoload_mode(env))
+    reg = Registry(root, autoload_mode(env), trust)
     if os.path.isdir(root):
         reg.root_id = _identity(root)
         if _is_link(root):
             reg.warnings.append("the notes folder is a link; no note was loaded from it")
             return reg
-        reg.notes, found = _read_folder(root, reg.root_real)
+        reg.notes, found = _read_folder(root, reg.root_real, trust)
         reg.warnings += found
     reg._build_menu()
     return reg
 
 
-def _read_folder(root, root_real):
+def _read_folder(root, root_real, trust):
     """-> ({name: Note} for the .md files in the folder, warnings). MEMORY.md is skipped: it is
     the index, not a note. Used at start-up and again before MEMORY.md is rewritten, so the
     index follows what is on disk (another run may have saved a note since this one started)."""
-    notes, warnings, scanned = {}, [], 0
+    notes, warnings, scanned, unknown = {}, [], 0, []
     for fname in sorted(os.listdir(root)):
         if not fname.endswith(".md") or fname.lower() == INDEX.lower():
             continue
@@ -550,7 +610,8 @@ def _read_folder(root, root_real):
         if len(notes) >= MAX_NOTES:
             warnings.append(f"stopped at the limit of {MAX_NOTES} notes")
             break
-        text, why = _read_text(real)
+        raw, why = _read_raw(real)
+        text, why = _decode(raw) if raw is not None else (None, why)
         if text is None:
             warnings.append(f"skipped {fname}: {why}")
             continue
@@ -561,10 +622,18 @@ def _read_folder(root, root_real):
             continue
         origin = meta.get("origin", "")
         status = meta.get("status", "")
+        recorded = _on_record(raw, path, trust)
+        if not recorded:                                 # its header speaks only for itself
+            origin, status = "tool", "pending"
+            unknown.append(name)
         notes[name] = Note(
             name, desc, origin if origin in ORIGINS else "tool",
             status if status in STATUSES else "pending",
-            meta.get("created", ""), meta.get("updated", ""), meta.get("quote", ""), path)
+            meta.get("created", ""), meta.get("updated", ""), meta.get("quote", ""), path,
+            harness_instructions.digest(raw), recorded)
+    if unknown:
+        warnings.append(f"not written by this harness here, or changed since, so they wait for "
+                        f"approval: {', '.join(unknown)}")
     return notes, warnings
 
 

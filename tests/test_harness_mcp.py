@@ -15,6 +15,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import fake_mcp_server as fk  # noqa: E402
 import harness_vllm as hv  # noqa: E402

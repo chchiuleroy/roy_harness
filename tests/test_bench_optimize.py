@@ -4,13 +4,19 @@ The acceptance rule is the only thing between a proposer's text and "accepted", 
 leak guard is the only thing stopping a memorised answer from being scored as a skill, so
 each test says what would go wrong if that part were loose.
 """
+import http.server
+import json
 import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (first module in a full run to load the harness)
 sys.path.insert(0, os.path.join(HERE, "..", "bench"))
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import analyze  # noqa: E402
@@ -312,6 +318,37 @@ class CandidateInstructionTests(unittest.TestCase):
             run_bench.check_cand(self.cand("AGENT.md"), True)
         run_bench.check_cand(self.cand("AGENTS.md"), True)
         run_bench.check_cand(self.cand("notes.txt"), False)      # no instructions: nothing to vouch for
+        skilled = self.cand("notes.txt")
+        os.makedirs(os.path.join(skilled, "skills", "a"))
+        with open(os.path.join(skilled, "skills", "a", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\ndescription: d\n---\nbody\n")
+        with self.assertRaises(SystemExit):                      # a skill is instructions too
+            run_bench.check_cand(skilled, False)
+        run_bench.check_cand(skilled, True)
+
+
+class CandidateSkillTrialTests(unittest.TestCase):
+    def test_a_trial_runs_with_the_candidates_skill_in_the_prompt(self):
+        """The harness drops a skill nobody checked without failing the trial, so a trial that did
+        not vouch for the candidate's skills would score the bare harness under its name."""
+        from test_harness_vllm import _LLMServer, llm_reply
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LLMServer)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        cand, out = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cand, True)
+        self.addCleanup(shutil.rmtree, out, True)
+        os.makedirs(os.path.join(cand, "skills", "a"))
+        with open(os.path.join(cand, "skills", "a", "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write("---\ndescription: BENCH-SKILL-MARK\n---\nbody\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
+        env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{srv.server_address[1]}/v1", HARNESS_STREAM="0")
+        for trusted, check in ((True, self.assertIn), (False, self.assertNotIn)):
+            _LLMServer.script, _LLMServer.bodies = [llm_reply("done")], []
+            with mock.patch.dict(os.environ, env, clear=True):
+                run_bench.run_trial(next(iter(run_bench.tasks.FAMILIES)), 1, 0, cand, out, trusted)
+            check("BENCH-SKILL-MARK", json.dumps(_LLMServer.bodies[0]))
 
 
 class AnalyzeTests(unittest.TestCase):

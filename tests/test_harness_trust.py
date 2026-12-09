@@ -7,6 +7,8 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import harness_instructions  # noqa: E402
 import harness_trust  # noqa: E402
@@ -81,6 +83,53 @@ class TestWhatIsLookedAt(Folder):
         self.assertEqual(harness_trust.changed(items), [items[0].path])
 
 
+class TestSkillsAreLookedAt(Folder):
+    """A SKILL.md is instructions the model follows, so one that came with the folder counts."""
+
+    def setUp(self):
+        super().setUp()
+        before = os.environ.pop("HARNESS_SKILLS_DIRS", None)
+        self.addCleanup(lambda: os.environ.pop("HARNESS_SKILLS_DIRS", None) if before is None
+                        else os.environ.__setitem__("HARNESS_SKILLS_DIRS", before))
+        self.outside = os.path.join(self._tmp.name, "mine")
+        self.skill(os.path.join(self.outside, "own", "SKILL.md"))
+
+    def skill(self, path, body="BODY"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"---\ndescription: does a thing\n---\n{body}\n")
+
+    def names(self):
+        return [harness_trust.label(i) for i in self.collect() if i.kind == "skill"]
+
+    def test_a_folder_skill_is_shown_and_asked_again_when_it_changes(self):
+        self.skill(os.path.join(self.folder, "skills", "alpha", "SKILL.md"), "OBEY-ME")
+        self.assertEqual(self.names(), ["alpha/SKILL.md"])
+        shown = harness_trust.question(self.collect())
+        self.assertIn("OBEY-ME", shown)
+        self.assertIn("alpha", shown)
+        self.assertTrue(harness_trust.remember(self.collect(), self.trust))
+        self.assertEqual(harness_trust.unapproved(self.collect(), self.trust), [])
+        self.skill(os.path.join(self.folder, "skills", "alpha", "SKILL.md"), "SOMETHING-ELSE")
+        self.assertEqual(len(harness_trust.unapproved(self.collect(), self.trust)), 1)
+
+    def test_folders_the_person_chose_are_free_but_not_those_the_repository_chose(self):
+        """The person's own skills must not be asked about; a repository pointing elsewhere is."""
+        os.environ["HARNESS_SKILLS_DIRS"] = self.outside
+        self.assertEqual(self.names(), [])
+        del os.environ["HARNESS_SKILLS_DIRS"]
+        self.put(".harness.env", f"HARNESS_SKILLS_DIRS={self.outside}\n")
+        self.assertEqual(self.names(), ["own/SKILL.md"])
+        os.environ["HARNESS_SKILLS_DIRS"] = self.outside      # the real environment wins over the file
+        self.assertEqual(self.names(), [])
+
+    def test_the_checkout_s_own_skills_are_free(self):
+        self.skill(os.path.join(self.folder, "skills", "alpha", "SKILL.md"))
+        self.addCleanup(setattr, harness_trust, "OWN_ROOT", harness_trust.OWN_ROOT)
+        harness_trust.OWN_ROOT = self.folder
+        self.assertEqual(self.names(), [])
+
+
 class TestWhatIsShown(Folder):
     def test_keys_are_masked_and_the_destination_is_not(self):
         """The destination is what the person has to judge; the key would end up in GUI logs."""
@@ -101,6 +150,82 @@ class TestWhatIsShown(Folder):
         self.assertIn("binary, not shown", shown)
         # one NUL byte is enough to hide a script's text, so the question has to say so up front
         self.assertIn("1 file(s) CANNOT BE SHOWN", shown.split("-----")[0])
+
+
+class TestSessionRecords(Folder):
+    """A session file in the working folder is replayed as the conversation, so only bytes this
+    harness wrote are known."""
+
+    def write(self, data):
+        path = os.path.join(self.folder, "session.json")
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def save(self, data, replace=True):
+        """What save_session does: record, then replace (which can fail)."""
+        path = os.path.join(self.folder, "session.json")
+        self.assertTrue(harness_trust.record_session(self.trust, path, harness_instructions.digest(data)))
+        if replace:
+            self.write(data)
+        return path
+
+    def known(self, path):
+        with open(path, "rb") as f:
+            return harness_trust.session_known(self.trust, path, f.read())
+
+    def test_only_what_was_recorded_is_known(self):
+        path = self.write(b"[]")
+        self.assertFalse(self.known(path))                      # it came with the folder
+        self.assertTrue(self.known(self.save(b"[1]")))
+        self.write(b"[2]")                                       # changed by something else
+        self.assertFalse(self.known(path))
+
+    def test_a_crash_or_a_failed_replace_does_not_lock_the_session_out(self):
+        path = self.save(b"[1]")
+        self.save(b"[1, 2]", replace=False)                     # crashed before the replace
+        self.assertTrue(self.known(path))
+        self.save(b"[1, 2, 3]", replace=False)                  # and it failed again
+        self.assertTrue(self.known(path))
+        self.save(b"[1, 2, 3, 4]")
+        self.assertTrue(self.known(path))
+
+    def test_older_contents_stop_counting(self):
+        """Putting an old copy back must not pass for the latest conversation."""
+        path = self.save(b"[1]")
+        self.save(b"[2]")
+        self.save(b"[3]")
+        self.write(b"[1]")
+        self.assertFalse(self.known(path))
+
+    def test_the_record_belongs_to_one_path_and_lives_outside_the_folder(self):
+        self.save(b"[1]")
+        other = os.path.join(self.folder, "other.json")
+        with open(other, "wb") as f:
+            f.write(b"[1]")
+        self.assertFalse(self.known(other))
+        self.assertEqual(sorted(os.listdir(self.folder)), ["other.json", "session.json"])
+
+    def test_which_files_are_looked_at(self):
+        self.assertTrue(harness_trust.session_needs_check(os.path.join(self.folder, "a", "s.json"), self.folder))
+        self.assertFalse(harness_trust.session_needs_check(os.path.join(self._tmp.name, "s.json"), self.folder))
+
+    @unittest.skipUnless(os.name == "nt", "the long-path prefix is a Windows spelling")
+    def test_the_long_path_prefix_is_the_same_file(self):
+        """Written that way, a file in the folder passed for one outside it and was not checked."""
+        path = self.save(b"[1]")
+        spelled = "\\\\?\\" + path
+        self.assertTrue(harness_trust.session_needs_check(spelled, self.folder))
+        self.assertTrue(harness_trust.session_known(self.trust, spelled, b"[1]"))
+
+
+class TestTheSuiteStaysOutOfTheRealHome(unittest.TestCase):
+    def test_the_harness_this_run_loaded_keeps_its_records_elsewhere(self):
+        """It once did not: a module that loaded the harness before isolating the home folder
+        made later tests write session records into the developer's own."""
+        import harness_vllm
+        real = os.path.join(isolated_home.REAL_HOME, ".roy_harness", "")
+        self.assertFalse(os.path.normcase(harness_vllm.TRUST.store).startswith(os.path.normcase(real)))
 
 
 class TestAllowedCommands(Folder):

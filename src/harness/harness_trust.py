@@ -1,7 +1,8 @@
 """What a working folder brings along takes effect only after somebody looked at it.
 
-`.harness.env` can point the model somewhere else (with the API key), and the hooks and MCP files
-name programs to run. A cloned repository can carry all three. The rules are those of AGENTS.md
+`.harness.env` can point the model somewhere else (with the API key), the hooks and MCP files name
+programs to run, and a SKILL.md is instructions the model follows. A cloned repository can carry all
+of them. The rules are those of AGENTS.md
 (see harness_instructions): the harness checkout's own files are free, whoever starts the harness
 can vouch by hash, and otherwise a person reads them and the yes is remembered per file path and
 content. The script files those two configs name inside the folder are checked with them: a config
@@ -11,7 +12,9 @@ Not covered: what such a script imports or reads, modules run with `-m`, and pro
 folder.
 
 The commands a person allowed "always" live in the home folder too, per project: a file inside
-the project cannot tell who wrote it."""
+the project cannot tell who wrote it. The same goes for a session file inside the working folder:
+it is replayed to the model as the conversation so far, so it is resumed only when its bytes are on
+record as written by this harness."""
 import collections
 import json
 import os
@@ -20,13 +23,17 @@ import re
 import harness_hooks
 import harness_instructions
 import harness_mcp
+import harness_skills
 
 ENV_FILE = ".harness.env"
 OWN_ROOT = os.path.abspath(os.path.dirname(harness_instructions.OWN))
 GRANTS_FILE = "granted_commands.json"       # beside the approval record
 OLD_GRANTS_FILE = ".harness_permissions.json"
+SESSIONS_DIR = "sessions"                   # beside the approval record: one file per session
 
-Item = collections.namedtuple("Item", "kind path data")     # kind: env | hooks | mcp | script
+SKILLS_ENV = "HARNESS_SKILLS_DIRS"
+
+Item = collections.namedtuple("Item", "kind path data")     # kind: env | hooks | mcp | script | skill
 
 
 def parse_env(text):
@@ -53,6 +60,27 @@ def _inside(path, folder):
         os.path.join(harness_hooks.canonical(folder), ""))
 
 
+def skill_dirs(env_data):
+    """-> (the folders skills come from, True when the folder's own .harness.env chose them). The
+    real environment wins over that file, as it does when the file is applied."""
+    value = os.environ.get(SKILLS_ENV)
+    if value is None and env_data is not None:
+        for key, found in parse_env(env_data.decode("utf-8", "replace")):
+            if (key.upper() if os.name == "nt" else key) == SKILLS_ENV:
+                return harness_skills.configured_dirs(found), True
+    return harness_skills.configured_dirs(value), False
+
+
+def needs_a_look(path, folder, chosen_by_folder):
+    """True for a SKILL.md this folder supplied. Skills the person pointed the harness at
+    themself, and the checkout's own, are free."""
+    if _inside(path, os.path.join(OWN_ROOT, "skills")):
+        return False
+    here = os.path.join(os.path.normcase(os.path.abspath(folder)), "")
+    return (chosen_by_folder or _inside(path, folder)        # as written, or where a link leads
+            or os.path.normcase(os.path.abspath(path)).startswith(here))
+
+
 def collect(folder="."):
     """-> [Item] for everything here that needs a look. Reading and parsing only; nothing runs.
     A hooks or MCP file that does not parse raises its module's own config error."""
@@ -73,6 +101,13 @@ def collect(folder="."):
         if os.path.isfile(path) and _inside(path, folder) and harness_hooks.canonical(path) not in seen:
             seen.add(harness_hooks.canonical(path))
             items.append(Item("script", path, harness_instructions.read(path)))
+    dirs, chosen = skill_dirs(next((i.data for i in items if i.kind == "env"), None))
+    skills = harness_skills.load_all([os.path.join(folder, d) for d in dirs]).skills
+    for name in sorted(skills):                          # exactly the ones that would be loaded
+        path = os.path.abspath(skills[name].path)
+        if needs_a_look(path, folder, chosen) and harness_hooks.canonical(path) not in seen:
+            seen.add(harness_hooks.canonical(path))
+            items.append(Item("skill", path, harness_instructions.read(path)))
     return items
 
 
@@ -109,6 +144,12 @@ def _shown(item):
     return harness_instructions.visible(text)
 
 
+def label(item):
+    """The name the person knows the file by: every skill file is called SKILL.md."""
+    name = os.path.basename(item.path)
+    return f"{os.path.basename(os.path.dirname(item.path))}/{name}" if item.kind == "skill" else name
+
+
 def question(items):
     parts, hidden = [], 0
     for item in items:
@@ -120,9 +161,75 @@ def question(items):
     if opaque:
         warning += (f"\n  WARNING: {opaque} file(s) CANNOT BE SHOWN. Say y only if you already know "
                     "what that program is.")
-    return ("use the settings that came with this folder? They can run programs and change where "
-            "your words are sent. y is remembered until a file changes; n starts without any of "
-            f"them.{warning}\n" + "\n".join(parts) + "\n----- end -----")
+    if all(item.kind == "skill" for item in items):
+        ask = ("use the skills that came with this folder? They are instructions the model will "
+               "follow. y is remembered until a file changes; n starts without these skills.")
+    else:
+        ask = ("use the settings that came with this folder? They can run programs, change where "
+               "your words are sent and instruct the model. y is remembered until a file changes; "
+               "n starts without any of them.")
+    return f"{ask}{warning}\n" + "\n".join(parts) + "\n----- end -----"
+
+
+# ------------------------------------------------------- session files
+def _plain(path):
+    """The absolute path without Windows' long-path prefix: one file, one answer, one record."""
+    p, prefix = os.path.abspath(path), "\\\\?\\"
+    return p[len(prefix):] if p.startswith(prefix) and p[len(prefix) + 1:len(prefix) + 2] == ":" else p
+
+
+def session_needs_check(path, folder="."):
+    """True for a session file inside the working folder: it may have come with the folder."""
+    path = _plain(path)
+    here = os.path.join(os.path.normcase(os.path.abspath(folder)), "")
+    return _inside(path, folder) or os.path.normcase(path).startswith(here)
+
+
+def _session_record(trust, path):
+    if trust.store is None:
+        return None
+    name = harness_instructions.digest(harness_hooks.canonical(_plain(path)).encode("utf-8", "surrogatepass"))
+    return os.path.join(os.path.dirname(trust.store), SESSIONS_DIR, name + ".json")
+
+
+def _session_digests(record):
+    try:
+        with open(record, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return []                       # unreadable means nothing is on record
+    return [d for d in data if isinstance(d, str)] if isinstance(data, list) else []
+
+
+def session_known(trust, path, data):
+    """True when these bytes were written here by this harness, or the launcher vouches for them."""
+    sha = harness_instructions.digest(data)
+    record = _session_record(trust, path)
+    return sha in trust.trusted or (record is not None and sha in _session_digests(record))
+
+
+def record_session(trust, path, sha):
+    """Call BEFORE the file is replaced: the digest of what is on disk now stays on record, so a
+    crash or a failed replace leaves a file that is still known. -> False when it could not be
+    saved."""
+    record = _session_record(trust, path)
+    if record is None:
+        return False
+    try:
+        on_disk = harness_instructions.read(path)
+        current = None if on_disk is None else harness_instructions.digest(on_disk)
+        keep = [current] if current != sha and current in _session_digests(record) else []
+        keep.append(sha)
+        os.makedirs(os.path.dirname(record), exist_ok=True)
+        tmp = f"{record}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(keep, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, record)
+    except OSError:
+        return False
+    return True
 
 
 # ------------------------------------------------------- commands allowed "always"

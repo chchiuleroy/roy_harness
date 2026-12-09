@@ -13,10 +13,11 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import harness_vllm as hv  # noqa: E402
 from test_harness_mcp import McpBase  # noqa: E402
-from test_harness_vllm import _LLMServer, llm_reply  # noqa: E402
+from test_harness_vllm import _LLMServer, left_by_an_earlier_run, llm_reply  # noqa: E402
 
 
 class TestResolveToolDefer(unittest.TestCase):
@@ -512,6 +513,7 @@ class TestDeferEndToEnd(McpBase):
                    + [{"role": "assistant", "content": "loaded"}])
         with open("session.json", "w", encoding="utf-8") as f:
             json.dump(history, f)
+        left_by_an_earlier_run()
         _LLMServer.script = [llm_reply("fine")]
         out = self.run_harness("use it\n")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)

@@ -25,6 +25,8 @@ import zlib
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 SRC = os.path.join(HERE, "..", "src", "harness")
 sys.path.insert(0, SRC)
 import harness_gui as gui  # noqa: E402
@@ -959,6 +961,24 @@ class TestSessionActions(GuiBase):
         self.assertTrue(s.running)
         with open(s.file, encoding="utf-8") as f1, open(copy.file, encoding="utf-8") as f2:
             self.assertEqual(json.load(f1), json.load(f2))
+
+    def test_a_copy_resumes_when_the_gui_s_files_are_inside_the_project(self):
+        """With the home folder as the project the GUI's session files are inside it, where the
+        harness resumes only what it wrote. A copy is written by the GUI, which vouches for
+        exactly those bytes: changed afterwards, it is refused like any other file."""
+        s = gui.REGISTRY.create(self._tmp.name, "safe")
+        self.assertTrue(os.path.abspath(s.file).startswith(os.path.abspath(self._tmp.name)))
+        with open(s.file, "w", encoding="utf-8") as f:
+            json.dump([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}], f)
+        ids = [self.call("POST", f"/api/sessions/{s.id}/copy", {})[1]["id"] for _ in range(2)]
+        kept, changed = [gui.REGISTRY.get(i) for i in ids]
+        with open(changed.file, "ab") as f:
+            f.write(b" ")
+        self.call("POST", f"/api/sessions/{kept.id}/resume", {})
+        self.wait(kept, lambda e: e["kind"] == "ready", "ready")
+        self.call("POST", f"/api/sessions/{changed.id}/resume", {})
+        self.wait(changed, lambda e: e["kind"] == "stderr" and "did not write it" in e.get("text", ""),
+                  "the refusal")
 
     def test_a_session_nobody_has_spoken_in_can_be_copied(self):
         """No conversation file yet is a normal state (a session just created), not an error."""

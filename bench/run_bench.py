@@ -4,8 +4,8 @@
     python bench/run_bench.py --cand bench_runs/cand1 --splits val --reps 3 --out bench_runs/c1_val
 
 `--cand` is a folder holding AGENTS.md and/or skills/ (what an optimizer may edit), or `none`
-for the bare harness. A candidate with an AGENTS.md needs --allow-cand-instructions: the harness
-loads instructions only after their content was checked. The harness code itself is never touched, so the permission gate, hooks
+for the bare harness. A candidate with an AGENTS.md or skills needs --allow-cand-instructions: the
+harness loads instructions only after their content was checked. The harness code itself is never touched, so the permission gate, hooks
 and crash recovery stay outside whatever is being optimized.
 
 Per trial the output folder keeps: stdout.txt (the terminal), session.json (every message and
@@ -13,6 +13,7 @@ tool result), and one line in results.jsonl. Re-running with the same --out skip
 done, so a long run can be stopped and resumed.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -88,10 +89,14 @@ def run_trial(family, seed, rep, cand, out, trust_cand=False):
                    HARNESS_NOTES="0",      # notes are on by default; a trial must run the same harness as before
                                            # (no extra tools or prompt, no .harness_notes in the work folder)
                    HARNESS_AGENTS_ASK="0", HARNESS_AGENTS_SHA256="")
+        env["HARNESS_TRUSTED_SHA256"] = ""
         instructions = os.path.join(work, "AGENTS.md")
         if trust_cand and os.path.isfile(instructions):
             with open(instructions, "rb") as f:
                 env["HARNESS_AGENTS_SHA256"] = hashlib.sha256(f.read()).hexdigest()
+        if trust_cand:                       # the candidate's skills, under the same flag
+            env["HARNESS_TRUSTED_SHA256"] = " ".join(
+                hashlib.sha256(open(path, "rb").read()).hexdigest() for path in skill_files(work))
         stdout_path = os.path.join(tdir, "stdout.txt")
         timed_out = False
         with open(stdout_path, "wb") as so:
@@ -145,13 +150,17 @@ def done_keys(out):
         return {r["trial"] for r in map(json.loads, f) if r.get("pass") is not None}
 
 
+def skill_files(folder):
+    return sorted(glob.glob(os.path.join(glob.escape(folder), "skills", "*", "SKILL.md")))
+
+
 def check_cand(cand, allowed):
     """A candidate whose instructions the harness would ignore must not be measured: the numbers
     would look like a result for a file that was never loaded."""
     if os.path.exists(os.path.join(cand, "AGENT.md")):
         sys.exit(f"{cand}: AGENT.md is no longer read; rename it to AGENTS.md")
-    if os.path.exists(os.path.join(cand, "AGENTS.md")) and not allowed:
-        sys.exit(f"{cand}: read its AGENTS.md, then pass --allow-cand-instructions")
+    if (os.path.exists(os.path.join(cand, "AGENTS.md")) or skill_files(cand)) and not allowed:
+        sys.exit(f"{cand}: read its AGENTS.md and skills, then pass --allow-cand-instructions")
 
 
 def main():
@@ -165,7 +174,7 @@ def main():
                     help="fresh = tasks.FRESH_SEEDS, instances no earlier run has seen")
     ap.add_argument("--families", default="", help="comma list to restrict (debugging)")
     ap.add_argument("--allow-cand-instructions", action="store_true",
-                    help="load the candidate's AGENTS.md without the harness asking")
+                    help="load the candidate's AGENTS.md and skills without the harness asking")
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)       # the harness runs in another cwd: a relative session path
     os.makedirs(a.out, exist_ok=True)    # silently fails to save there (found the hard way)

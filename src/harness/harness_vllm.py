@@ -1310,7 +1310,7 @@ def instruction_names():
     """File names a shell command may not mention: the instructions, their old name, and the
     record of what the person approved."""
     names = {MEMORY_FILE.lower(), harness_instructions.OLD_FILE.lower(), "approved_instructions.json",
-             harness_trust.GRANTS_FILE}
+             harness_trust.GRANTS_FILE, ".roy_harness"}
     if TRUST.store:
         names.add(os.path.basename(TRUST.store).lower())
     return names
@@ -1326,9 +1326,12 @@ def memory_protected(path):
     that already exists is also compared by identity."""
     targets = [os.path.join(os.getcwd(), MEMORY_FILE),
                os.path.join(os.getcwd(), harness_instructions.OLD_FILE)]
+    canon = harness_hooks.canonical(path)
     if TRUST.store:
         targets += [TRUST.store, os.path.join(os.path.dirname(TRUST.store), harness_trust.GRANTS_FILE)]
-    canon = harness_hooks.canonical(path)
+        records = harness_hooks.canonical(os.path.join(os.path.dirname(TRUST.store), harness_trust.SESSIONS_DIR))
+        if canon == records or canon.startswith(records + os.sep):   # which session files are known
+            return True
     for target in targets:
         if canon == harness_hooks.canonical(target):
             return True
@@ -1502,10 +1505,12 @@ def ask_human(what, always=True, remember=False):
     return ans
 
 def review_folder():
-    """-> the working folder's settings (.harness.env, hooks, MCP and the scripts they name) that
-    may take effect, and the kinds that may not. All or nothing: a config that was seen before
-    would still run a script that was not. With nobody to ask they are left out, except that hooks
-    stop the start, since one of them may be what holds the model back."""
+    """-> the working folder's settings (.harness.env, hooks, MCP, the scripts they name and its
+    skills) that may take effect, and the kinds that may not. All or nothing: a config that was
+    seen before would still run a script that was not. The one exception: when only skills are new,
+    only those are left out, so that saying no to a skill does not switch off checked hooks. With
+    nobody to ask they are left out, except that hooks stop the start, since one of them may be
+    what holds the model back."""
     try:
         items = harness_trust.collect()
     except harness_hooks.HooksConfigError as e:             # never run with a hook silently off
@@ -1516,23 +1521,27 @@ def review_folder():
     if not new:
         return items, set()
     kinds = {i.kind for i in items}
-    names = ", ".join(os.path.basename(i.path) for i in new)
+    names = ", ".join(harness_trust.label(i) for i in new)
+    only_skills = all(i.kind == "skill" for i in new)
+    kept = [i for i in items if i not in new] if only_skills else []
+    refused = set() if only_skills else kinds
     if TRUST.ask and (JSONL or sys.stdin.isatty()):
         start_reader()                                      # only now: there is something to answer
         if ask_human(harness_trust.question(new), always=False, remember=True) != "n":
             if not harness_trust.remember(new, TRUST):
                 print("  [folder] your yes could not be saved; you will be asked again")
             return items, set()
-        print(f"  [folder] none of this folder's settings are used (declined): {names}")
-        return [], kinds
+        print(f"  [folder] not used (declined): {names}" if only_skills else
+              f"  [folder] none of this folder's settings are used (declined): {names}")
+        return kept, refused
     hashes = " ".join(harness_instructions.digest(i.data) for i in new)
     how = (f"Start the harness in a terminal to check them, or set HARNESS_TRUSTED_SHA256="
            f"\"{hashes}\" once you have.")
-    if "hooks" in kinds:
+    if "hooks" in kinds and not only_skills:
         raise SystemExit(f"not starting: nobody has checked {names}, and this folder has hooks "
                          f"that must not be skipped silently. {how}")
     print(f"  [folder] not used, nobody has checked: {names}. {how}")
-    return [], kinds
+    return kept, refused
 
 def review_memory():
     """-> the instruction text for the system prompt; "" when there is none, or when nobody has
@@ -2227,6 +2236,7 @@ HELP = ("/help  /quit  /clear  /compact  /mode [safe|normal|auto]  /tasks  "
 
 SESSION_FILE = None                # set by main(); None = no checkpoints (tests, one-shot use)
 _CHECKPOINT_WARNED = [False]
+_UNRECORDED = [False]              # said once: the session record could not be written
 INTERRUPTED = ("INTERRUPTED: the harness stopped while this call was running. It may or may "
                "not have run to completion. Check the current state (files, git status, "
                "processes) before repeating it.")
@@ -2235,11 +2245,33 @@ def save_session(messages, session_file):
     tmp = session_file + ".tmp"
     if memory_protected(tmp) or memory_protected(session_file):    # checkpoints bypass gate()
         raise OSError(f"refusing to write {MEMORY_FILE} (the project memory) as a session file")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(messages, f, indent=1, ensure_ascii=False)
+    data = json.dumps(messages, indent=1, ensure_ascii=False).encode("utf-8")
+    with open(tmp, "wb") as f:
+        f.write(data)
         f.flush()
         os.fsync(f.fileno())                                # on the disk, not just in the cache
+    if (harness_trust.session_needs_check(session_file)     # recorded first: see record_session
+            and not harness_trust.record_session(TRUST, session_file, harness_instructions.digest(data))
+            and not _UNRECORDED[0]):
+        _UNRECORDED[0] = True
+        print(f"\n[harness] could not record {session_file} in your home folder; a later start "
+              f"will not resume it without HARNESS_TRUSTED_SHA256")
     os.replace(tmp, session_file)                           # never half-written
+
+def check_session(session_file):
+    """-> the bytes to resume from, or None for a new conversation. A session file is replayed to
+    the model as the conversation so far, the person's own words included, so one inside the
+    working folder is resumed only if this harness wrote it (or the launcher vouches for it).
+    Saying no leaves every file as it was."""
+    data = harness_instructions.read(session_file)
+    if (data is None or not harness_trust.session_needs_check(session_file)
+            or harness_trust.session_known(TRUST, session_file, data)):
+        return data
+    refuse_to_start(
+        f"not starting: {session_file} is in this folder and this harness did not write it as it "
+        f"is now. It would be replayed to the model as your conversation. Give another file name "
+        f"to begin afresh, or read it first and then set HARNESS_TRUSTED_SHA256=\""
+        f"{harness_instructions.digest(data)}\".")
 
 def try_save(messages, session_file, once=True):
     """save_session that reports a failure instead of raising it (a locked file or a full disk
@@ -2304,10 +2336,13 @@ def repair_interrupted(messages):
         messages[:] = out
     return fixed
 
-def load_session(session_file):
-    """-> (messages, number of interrupted calls repaired)."""
-    with open(session_file, encoding="utf-8") as f:
-        messages = json.load(f)
+def load_session(session_file, data=None):
+    """-> (messages, number of interrupted calls repaired). `data` is the bytes already read and
+    checked (see check_session)."""
+    if data is None:
+        with open(session_file, "rb") as f:
+            data = f.read()
+    messages = json.loads(data.decode("utf-8"))
     return messages, repair_interrupted(messages)
 
 def finish_session(messages, session_file):
@@ -2332,7 +2367,7 @@ def notes_command(arg):
     sub, _, name = arg.strip().partition(" ")
     name = name.strip()
     if sub == "show":
-        return NOTES.show(name)
+        return harness_instructions.visible(NOTES.show_to_person(name).replace("\r\n", "\n"))[0]  # nothing unseen
     if sub == "promote":
         return NOTES.promote(name)
     if sub == "forget":
@@ -2457,7 +2492,10 @@ def main():
     SESSION_FILE = session_file
     SESSION_ID = os.path.basename(session_file)
     _reader.clear()                     # one reader per main(), however often a process runs it
+    resumed = check_session(session_file)                   # before anything is asked or written
     items, refused = review_folder()
+    skill_dirs, chosen_by_folder = harness_trust.skill_dirs(
+        next((i.data for i in items if i.kind == "env"), None))      # before the file is applied
     for item in items:
         if item.kind == "env":
             _load_local_env(data=item.data)                 # the bytes that were reviewed
@@ -2486,8 +2524,8 @@ def main():
         refuse_to_start(f"not starting: changed while it was being checked: {', '.join(replaced)}")
     messages = []
     load_perms()
-    if os.path.exists(session_file):                        # resume = file read
-        messages, repaired = load_session(session_file)
+    if resumed is not None:                                 # resume = the bytes read above
+        messages, repaired = load_session(session_file, resumed)
         seed_origin(messages)
         print(f"[resumed {session_file}: {len(messages)} messages]")
         if strip_legacy_memory(messages):
@@ -2509,12 +2547,19 @@ def main():
               + (f"; {len(LOADED)} loaded again from the session" if LOADED else ""))
     if defer_warning():
         print(f"  [mcp] {defer_warning()}")
-    SKILLS = harness_skills.load_all()                      # ./skills or HARNESS_SKILLS_DIRS
+    checked = {harness_hooks.canonical(i.path): harness_instructions.digest(i.data) for i in items}
+
+    def skill_may_load(path, raw):
+        """Not this folder's, or exactly the bytes that were checked a moment ago."""
+        return (not harness_trust.needs_a_look(path, ".", chosen_by_folder)
+                or checked.get(harness_hooks.canonical(path)) == harness_instructions.digest(raw))
+
+    SKILLS = harness_skills.load_all(skill_dirs, check=skill_may_load)   # ./skills or HARNESS_SKILLS_DIRS
     if not SKILLS.is_empty():
         print(f"  [skills] {len(SKILLS.skills)} loaded")
     for warning in SKILLS.warnings:
         print(f"  [skills] warning: {warning}")
-    NOTES = harness_notes.load_all()                        # on unless HARNESS_NOTES=0; a snapshot, like AGENTS.md
+    NOTES = harness_notes.load_all(trust=TRUST)             # on unless HARNESS_NOTES=0; a snapshot, like AGENTS.md
     index_line = NOTES.sync_index()                          # MEMORY.md is made from the notes, here
     for line in ([f"[notes] {index_line}"] if index_line else []) + harness_notes.start_report(NOTES):
         print(f"  {line}")

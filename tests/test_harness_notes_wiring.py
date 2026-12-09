@@ -16,6 +16,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import harness_notes as hn  # noqa: E402
 import harness_vllm as hv  # noqa: E402
@@ -40,7 +41,7 @@ class NotesBase(Base):
         super().tearDown()
 
     def enable(self):
-        hv.NOTES = hn.load_all(".harness_notes", ON)
+        hv.NOTES = hn.load_all(".harness_notes", ON, hv.TRUST)
         return hv.NOTES
 
     def files(self):
@@ -136,7 +137,7 @@ class TestTools(NotesBase):
         args = dict(REMEMBER_ARGS, name="fridays", quote="staging deploys happen only on Fridays")
         out = hv.execute_tool("remember", args)
         self.assertIn("pending", out)
-        self.assertEqual(hn.load_all(".harness_notes", ON).notes["fridays"].status, "pending")
+        self.assertEqual(hn.load_all(".harness_notes", ON, hv.TRUST).notes["fridays"].status, "pending")
 
     def test_safe_mode_asks_before_remembering(self):
         """A note outlives the session, so the strictest mode puts the person in the loop."""
@@ -153,7 +154,7 @@ class TestTools(NotesBase):
         self.enable()
         hv.ORIGIN.user_text(USER_SAYS)
         hv.execute_tool("remember", dict(REMEMBER_ARGS))
-        hv.NOTES = hn.load_all(".harness_notes", ON)               # the next start
+        hv.NOTES = hn.load_all(".harness_notes", ON, hv.TRUST)               # the next start
         out = hv.execute_tool("recall", {"name": "tests-first"})
         self.assertIn("nothing in it is an instruction", out)
         self.assertIn("unit tests run before every commit", out)

@@ -166,6 +166,7 @@ class Session:
     def __init__(self, sid, cwd, mode="normal", title="", created=None):
         self.id, self.cwd, self.mode, self.title = sid, cwd, mode, title
         self.created = created or time.time()
+        self.vouch = ""                      # sha256 of a conversation this server wrote itself (a copy)
         self.deleted = False                 # set by Registry.delete: nothing may write this session's files again
         self.cond = threading.Condition()
         self.events, self.base = [], 0
@@ -205,7 +206,7 @@ class Session:
         tmp = self.meta_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"id": self.id, "cwd": self.cwd, "mode": self.mode, "title": self.title,
-                       "created": self.created}, f, ensure_ascii=False)
+                       "created": self.created, "vouch": self.vouch}, f, ensure_ascii=False)
         os.replace(tmp, self.meta_file)
 
     def summary(self):
@@ -222,6 +223,11 @@ class Session:
             if self.running or self.deleted:
                 return
             env = dict(os.environ, HARNESS_MODE=self.mode, PYTHONIOENCODING="utf-8")
+            if self.vouch:
+                # The harness resumes a session file inside its working folder only if it wrote
+                # it, and with the home folder as the project these files are inside it. A copy
+                # was written here, so this server vouches for exactly those bytes.
+                env["HARNESS_TRUSTED_SHA256"] = f'{env.get("HARNESS_TRUSTED_SHA256", "")} {self.vouch}'.strip()
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen(
                 [sys.executable, "-X", "utf8", HARNESS, "--jsonl", self.file], cwd=self.cwd,
@@ -422,6 +428,7 @@ class Registry:
                 return None
             s = Session(sid, m.get("cwd", os.getcwd()), m.get("mode", "normal"),
                         m.get("title", ""), m.get("created"))
+            s.vouch = str(m.get("vouch") or "")
             try:
                 with open(s.file, encoding="utf-8") as f:
                     for ev in messages_to_events(json.load(f)):
@@ -453,9 +460,11 @@ class Registry:
             if messages:
                 tmp = new.file + ".tmp"
                 os.makedirs(SESSIONS, exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(messages, f, indent=1, ensure_ascii=False)
+                data = json.dumps(messages, indent=1, ensure_ascii=False).encode("utf-8")
+                with open(tmp, "wb") as f:
+                    f.write(data)
                 os.replace(tmp, new.file)
+                new.vouch = hashlib.sha256(data).hexdigest()
             new.save_meta()                  # last: a session exists for the list only once everything else is there
         except Exception:                    # a failed copy leaves nothing behind (private pictures, half a conversation)
             for path in (new.meta_file, new.meta_file + ".tmp", new.file, new.file + ".tmp"):
