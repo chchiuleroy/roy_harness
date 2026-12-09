@@ -40,6 +40,19 @@ class TestChildEnvironment(unittest.TestCase):
             self.assertEqual(ex.build_env(cfg, parent=parent)["HARNESS_NOTES"], "0", parent)
         self.assertIn("HARNESS_NOTES", ex.pinned_keys())       # a .harness.env cannot set it either
 
+    def test_a_ticket_loads_no_instructions_nobody_checked(self):
+        """A ticket folder holds outside files and nobody can be asked: neither the parent's
+        environment nor a `.harness.env` may vouch for an AGENTS.md there."""
+        cfg = ex.ExecutorConfig("vllm", "http://example.com/v1", "m")
+        parent = {"HARNESS_AGENTS_ASK": "1", "HARNESS_AGENTS_SHA256": "ab" * 32,
+                  "HARNESS_APPROVALS_FILE": os.path.abspath("approved.json")}
+        env = ex.build_env(cfg, parent=parent)
+        self.assertEqual(env["HARNESS_AGENTS_ASK"], "0")
+        self.assertEqual(env.get("HARNESS_AGENTS_SHA256", ""), "")
+        self.assertEqual(env.get("HARNESS_APPROVALS_FILE", ""), "")
+        for key in ("HARNESS_AGENTS_ASK", "HARNESS_AGENTS_SHA256", "HARNESS_APPROVALS_FILE"):
+            self.assertIn(key, ex.pinned_keys())
+
 
 class TestEventNumbers(unittest.TestCase):
     """The sequence numbers that tell an answer's consequences from events that came before it."""

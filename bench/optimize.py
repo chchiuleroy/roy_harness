@@ -1,4 +1,4 @@
-"""Harness²-style improvement loop on AGENT.md / skills, with a Qwen proposer.
+"""Harness²-style improvement loop on AGENTS.md / skills, with a Qwen proposer.
 
     python bench/optimize.py --base bench_runs/base --out bench_runs/opt --rounds 2
 
@@ -45,13 +45,13 @@ PROPOSER_SYSTEM = (
     "You write the instruction files of a command-line coding agent. The agent runs on "
     "Windows; its run_command tool uses cmd.exe; its other tools are read_file, write_file, "
     "edit_file, todo_write, agent (subagent), task_output, task_stop, ask_user, "
-    "schedule_wakeup, monitor. AGENT.md is added to the system prompt of every request. A "
+    "schedule_wakeup, monitor. AGENTS.md is added to the system prompt of every request. A "
     "skill is a folder with SKILL.md (name, one-line description, body) that the agent loads "
     "on demand. You will see how the agent behaved on some tasks. Write guidance that would "
     "have prevented the failures AND helps on tasks you have not seen. Rules: no task-specific "
     "file names, numbers or answers; every line must be a general habit or a fact about the "
     "environment; short imperative sentences; do not repeat what the tool descriptions already "
-    "say; AGENT.md at most 3500 characters; at most 2 skills. Behaviour listed under KEEP "
+    "say; AGENTS.md at most 3500 characters; at most 2 skills. Behaviour listed under KEEP "
     "works today: your text must not change it. A command line may appear in your text only if "
     "the same command ran successfully in a trace above; never invent shell syntax. Drop any "
     "line that is not tied to evidence in the digest.")
@@ -59,7 +59,7 @@ PROPOSER_SYSTEM = (
 FORMAT = (
     "Reply in exactly this format and nothing else:\n"
     "===RATIONALE===\n(2-4 sentences: which failures or costs this addresses)\n"
-    "===AGENT.md===\n(the full new text of AGENT.md)\n"
+    "===AGENTS.md===\n(the full new text of AGENTS.md)\n"
     "===SKILL name=lowercase-name description=one line===\n(body)   <- optional, up to 2\n"
     "===END===")
 
@@ -142,7 +142,7 @@ def parse_candidate(text):
     # required tail; a reply that repeats "===RATIONALE===" or "===SKILL name=a description="
     # without the tail made every repeat rescan to the end of the text (300,000 characters: over
     # 20 s). A header with no closing marker after it means no later header can close either.
-    head = "===AGENT.md===\n"
+    head = "===AGENTS.md===\n"
     i = text.find(head)
     if i < 0:
         return None
@@ -175,18 +175,18 @@ def problems(cand):
     bad = [w for w in FORBIDDEN if w in blob.lower()]
     out = [f"mentions task-specific word(s): {bad}"] if bad else []
     if len(cand["agent"]) > MAX_AGENT_MD:
-        out.append(f"AGENT.md is {len(cand['agent'])} chars, limit {MAX_AGENT_MD}")
+        out.append(f"AGENTS.md is {len(cand['agent'])} chars, limit {MAX_AGENT_MD}")
     if len(cand["skills"]) > MAX_SKILLS:
         out.append("too many skills")
     if not cand["agent"]:
-        out.append("empty AGENT.md")
+        out.append("empty AGENTS.md")
     return out
 
 
 def write_candidate(cand, folder):
     shutil.rmtree(folder, ignore_errors=True)
     os.makedirs(folder)
-    with open(os.path.join(folder, "AGENT.md"), "w", encoding="utf-8", newline="\n") as f:
+    with open(os.path.join(folder, "AGENTS.md"), "w", encoding="utf-8", newline="\n") as f:
         f.write(cand["agent"] + "\n")
     for s in cand["skills"]:
         os.makedirs(os.path.join(folder, "skills", s["name"]))
@@ -196,12 +196,12 @@ def write_candidate(cand, folder):
 
 
 def propose(kind, current, dig, history, folder):
-    cur = "(none yet: the agent currently has no AGENT.md and no skills)" if current is None \
+    cur = "(none yet: the agent currently has no AGENTS.md and no skills)" if current is None \
         else current
     tried = "\n".join(history) or "(nothing yet)"
     note = ""
     for attempt in range(3):
-        user = (f"Focus: {KINDS[kind]}.\n\nCurrent AGENT.md and skills:\n{cur}\n\n"
+        user = (f"Focus: {KINDS[kind]}.\n\nCurrent AGENTS.md and skills:\n{cur}\n\n"
                 f"Earlier attempts this session:\n{tried}\n\n=== BEHAVIOUR DIGEST ===\n{dig}\n\n"
                 f"{note}{FORMAT}")
         reply = hv.call_llm([{"role": "user", "content": user}], [], PROPOSER_SYSTEM,
@@ -224,7 +224,7 @@ def propose(kind, current, dig, history, folder):
 def describe(folder):
     if folder is None:
         return None
-    parts = [open(os.path.join(folder, "AGENT.md"), encoding="utf-8").read()]
+    parts = [open(os.path.join(folder, "AGENTS.md"), encoding="utf-8").read()]
     sk = os.path.join(folder, "skills")
     if os.path.isdir(sk):
         for n in sorted(os.listdir(sk)):
@@ -234,7 +234,8 @@ def describe(folder):
 
 def run_bench(cand, splits, out, reps=3):
     cmd = [sys.executable, "-X", "utf8", os.path.join(HERE, "run_bench.py"), "--cand", cand,
-           "--splits", splits, "--reps", str(reps), "--workers", "4", "--out", out]
+           "--splits", splits, "--reps", str(reps), "--workers", "4", "--out", out,
+           "--allow-cand-instructions"]       # main() refuses to start without the same flag
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
 
 
@@ -310,11 +311,15 @@ def main():
     ap.add_argument("--base", required=True, help="results folder with train and val of the bare harness")
     ap.add_argument("--out", default="bench_runs/opt")
     ap.add_argument("--rounds", type=int, default=2)
+    ap.add_argument("--allow-cand-instructions", action="store_true",
+                    help="required: the loop runs AGENTS.md files a model wrote, and nobody reads them first")
     a = ap.parse_args()
+    if not a.allow_cand_instructions:
+        ap.error("this loop runs model-written AGENTS.md files unread; pass --allow-cand-instructions")
     a.base = os.path.abspath(a.base)
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)
-    best_dir, best_res = None, a.base               # folder with AGENT.md/skills; its result dir
+    best_dir, best_res = None, a.base               # folder with AGENTS.md/skills; its result dir
     history, log = [], []
     for rnd in range(1, a.rounds + 1):
         dig, nfail = digest(best_res, analyze.load(best_res))

@@ -1,6 +1,6 @@
 """Notes: what the model chooses to remember between sessions, inside this harness's trust model.
 
-AGENT.md and skills are written by the person, so the harness trusts them as instructions and
+AGENTS.md (once its content was checked) and skills are trusted as instructions, and the harness
 keeps the model's hands off them. A note is the other kind of memory: the model writes it. Text
 a model wrote last session can carry something it read in a web page or a file, so a note is
 never an instruction. It reaches the next session as DATA behind a banner, and it gets there
@@ -24,7 +24,7 @@ only if the harness can tie it to the person's own words:
 
 MEMORY.md, in the notes folder, is the index: one line per active note. It is the file the
 start-up menu comes from, and like the menu it is made by this code from the notes' headers, never
-written by the model and never trusted when read (a hand edit is discarded and rebuilt). AGENT.md is
+written by the model and never trusted when read (a hand edit is discarded and rebuilt). AGENTS.md is
 the other file and the person's: instructions. MEMORY.md is data about notes.
 
 On by default (HARNESS_NOTES=0 turns it off). Nothing here imports harness_vllm.
@@ -46,7 +46,7 @@ ENV_DIR = "HARNESS_NOTES_DIR"
 ENV_AUTOLOAD = "HARNESS_NOTES_AUTOLOAD"
 DEFAULT_DIR = ".harness_notes"
 MARKER = ".last_start"
-INDEX = "MEMORY.md"          # the index of the notes: made by this code, loaded at start-up (AGENT.md is the person's)
+INDEX = "MEMORY.md"          # the index of the notes: made by this code, loaded at start-up (AGENTS.md is the instructions)
 INDEX_HEAD = ("# MEMORY.md: index of the notes saved in this folder\n"
               "<!-- Made by the harness from the notes next to it. A hand edit is discarded at the "
               "next start: change a note, or use /notes. -->\n")

@@ -136,7 +136,7 @@ class VerificationTests(Base):
         self.assertEqual(len(r.dropped), 3)
 
     def test_evidence_from_a_note_or_agent_md_is_checked_too(self):
-        """A stale-note proposal quotes the note itself; AGENT.md quotes must be in AGENT.md."""
+        """A stale-note proposal quotes the note itself; AGENTS.md quotes must be in AGENTS.md."""
         self.seed("old", USER, "always run the unit tests before you commit")
         good = {"op": "delete", "target": "old", "evidence": [
             {"quote": "old body for old", "where": "note:old"}]}
@@ -146,6 +146,14 @@ class VerificationTests(Base):
             {"quote": "Use pytest for everything", "where": "agent_md"}]}
         r = self.run_dream(reply(good, bad, agent), agent_md="# Rules\nUse pytest for everything")
         self.assertEqual([p["op"] for p in r.proposals], ["delete", "promote"])
+
+    def test_agents_md_does_not_count_as_the_persons_words(self):
+        """AGENTS.md comes with a repository; a quote from it must not lift a proposal to 'user'."""
+        p = add(evidence=[{"quote": "always run the unit tests before you commit", "where": "S1#0"},
+                          {"quote": "Use pytest for everything", "where": "agent_md"}])
+        r = self.run_dream(reply(p), agent_md="# Rules\nUse pytest for everything")
+        self.assertEqual(len(r.proposals[0]["evidence"]), 2)       # both quotes were found
+        self.assertEqual(r.proposals[0]["origin"], "tool")
 
     def test_proposals_past_the_limit_are_ignored(self):
         """A runaway reply must not turn into a wall of proposals."""
@@ -320,8 +328,8 @@ class ApplyTests(Base):
         self.assertEqual(self.listing(), ["b.md"])
 
     def test_promote_never_writes_anything(self):
-        """AGENT.md and skills are the person's: the text is shown, nothing is written."""
-        agent = os.path.join(self._tmp.name, "AGENT.md")
+        """AGENTS.md and skills are the person's: the text is shown, nothing is written."""
+        agent = os.path.join(self._tmp.name, "AGENTS.md")
         with open(agent, "w", encoding="utf-8") as f:
             f.write("# rules\n")
         with open(agent, "rb") as f:
@@ -330,7 +338,7 @@ class ApplyTests(Base):
                                   "evidence": [{"quote": "always run the unit tests before you commit",
                                                 "where": "S1#0"}]}))
         out = self.apply(r, "p1")
-        self.assertIn("Paste this into AGENT.md", out[0])
+        self.assertIn("Paste this into AGENTS.md", out[0])
         self.assertIn("Always run the tests first.", out[0])
         with open(agent, "rb") as f:
             self.assertEqual(hashlib.sha256(f.read()).hexdigest(), digest)

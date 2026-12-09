@@ -5,7 +5,7 @@ Derived from harness.py (MIT, (c) Isuru Wijesiri), extended with the chapters th
 original toy leaves out. Chapter map (what each section implements):
   ch 1   wire format: OpenAI /chat/completions, streaming (SSE), retries
   ch 4   agent loop; tool errors go back to the model as text
-  ch 6   truncation, AGENT.md memory, COMPACTION (summary + recent messages)
+  ch 6   truncation, AGENTS.md memory, COMPACTION (summary + recent messages)
   ch 7   subagents: nested (depth-limited) and parallel
   ch 8   steering queue (system-reminder blocks)
   ch 9   background tasks, task_stop, schedule_wakeup, monitor; events wake the brain
@@ -21,12 +21,15 @@ Env: HARNESS_PROVIDER (vllm|llamacpp|sglang|openai|anthropic-compat), HARNESS_BA
      (safe|normal|auto), HARNESS_MAX_ROUNDS (rounds per loop, default 50),
      HARNESS_TOOL_DEFER (auto|0|1) and HARNESS_TOOL_DEFER_BYTES (default 12000): MCP tool definitions on demand,
      HARNESS_COMPACT_TOKENS, HARNESS_KEEP_RECENT, HARNESS_STREAM,
-     HARNESS_BACKOFF, HARNESS_EOF_GRACE, HARNESS_SANDBOX (JSON list: command prefix).
+     HARNESS_BACKOFF, HARNESS_EOF_GRACE, HARNESS_SANDBOX (JSON list: command prefix),
+     HARNESS_AGENTS_SHA256, HARNESS_AGENTS_ASK, HARNESS_APPROVALS_FILE (see harness_instructions;
+     the real environment only, never .harness.env).
 Usage: python harness_vllm.py [--jsonl] [session.json]      (slash commands: /help)
        --jsonl: JSON events on stdout, JSON commands on stdin (what harness_gui.py runs)
 """
 import base64
 import concurrent.futures
+import difflib
 import hashlib
 import http.client
 import json
@@ -51,6 +54,10 @@ import harness_notes               # notes: what the model remembers (data, neve
 import harness_dream               # /dream: proposals to remember, fix or drop (verified quotes)
 import harness_net                 # no-redirect opener + URL policy (same folder)
 import harness_origin              # where a host came from: user's words or tool output
+import harness_instructions        # AGENTS.md: loaded only after its content was checked
+
+# Read BEFORE `.harness.env`: the working folder must not be able to approve its own AGENTS.md.
+TRUST = harness_instructions.settings()
 
 def _load_local_env():
     """Read KEY=VALUE lines from a git-ignored `.harness.env` (repo root, then
@@ -185,18 +192,21 @@ MAX_RETRIES = 5
 BACKOFF = float(os.environ.get("HARNESS_BACKOFF", "1.0"))
 EOF_GRACE = float(os.environ.get(
     "HARNESS_EOF_GRACE", "0" if sys.stdin and sys.stdin.isatty() else "60"))
-MEMORY_FILE = "AGENT.md"           # ch 6: project memory, in the system prompt
+MEMORY_FILE = harness_instructions.FILE    # ch 6: project memory, in the system prompt
 MAX_MEMORY_CHARS = 20_000          # it rides along on every request, so it has a ceiling
-MEMORY = ""                        # AGENT.md as it stood at startup (see system_prompt)
+MEMORY = ""                        # AGENTS.md as it stood at startup (see system_prompt)
 
-def load_memory():
-    """AGENT.md, read once at startup. A snapshot on purpose: the model's file tools cannot
+def load_memory(data=None):
+    """AGENTS.md, read once at startup. A snapshot on purpose: the model's file tools cannot
     write it (see memory_protected) but a shell string check is best effort, so re-reading it
-    per request would let a rewrite take effect at once instead of at the next start."""
-    if not os.path.exists(MEMORY_FILE):
+    per request would let a rewrite take effect at once instead of at the next start.
+    `data` is the bytes already read for review; this does NOT decide whether they may be used
+    (see review_memory)."""
+    if data is None:
+        data = harness_instructions.read(MEMORY_FILE)
+    if data is None:
         return ""
-    with open(MEMORY_FILE, encoding="utf-8") as f:
-        text = f.read().strip()
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(text) > MAX_MEMORY_CHARS:
         cut = len(text) - MAX_MEMORY_CHARS
         text = (text[:MAX_MEMORY_CHARS]
@@ -358,13 +368,14 @@ SKILLS_NOTE = (
     "then follow them.\nAvailable skills:\n")
 
 MEMORY_NOTE = (
-    "\nProject memory, written by the user in " + MEMORY_FILE + "; it stands for the whole "
+    "\nProject memory, from " + MEMORY_FILE + " in the working folder; it stands for the whole "
     "session:\n")
 
-LEGACY_MEMORY_HEAD = f"<system-reminder>\nProject memory ({MEMORY_FILE}):\n"
+# Old sessions carry the file under its old name: this text must not follow a rename.
+LEGACY_MEMORY_HEAD = f"<system-reminder>\nProject memory ({harness_instructions.OLD_FILE}):\n"
 
 def strip_legacy_memory(messages):
-    """Sessions saved before AGENT.md moved into the system prompt carry it as a reminder at
+    """Sessions saved before AGENT.md (its name then) moved into the system prompt carry it as a reminder at
     the start of the first user message. Resumed as they are, that stale copy would sit next
     to the current one and could disagree. Only that one block goes: other reminders and the
     user's own words in the message stay. remind() rewrites a closing tag inside event text,
@@ -1248,22 +1259,71 @@ STATE_FILES = (".harness_permissions", ".harness_backup", ".harness.env",
                ".harness.hooks", ".harness.mcp")
 DREAM_DIR = harness_dream.DIR      # guarded only while notes are on (see gate): with the switch off nothing changes
 
-def memory_protected(path):
-    """AGENT.md is loaded as the user's standing instructions (system prompt) at every start,
-    so a file the model can rewrite is a persistence path. Compared as the OS will see the
-    file (./, .., case, Windows trailing dots and spaces), not as a substring: only the one
-    file the harness reads, so subagent.md and docs/AGENT.md stay writable. A second name for
-    the same data (hard link, a share reached by drive letter and by UNC) has a different
-    path, so a file that already exists is also compared by identity."""
-    if (harness_hooks.canonical(path)
-            == harness_hooks.canonical(os.path.join(os.getcwd(), MEMORY_FILE))):
-        return True
+def is_instructions(path):
+    """The working folder's AGENTS.md, asked for by that name. Another name for the same data (a
+    hard or symbolic link) is not: a person asked about `innocent.txt` may not expect it to change
+    their instructions, so memory_protected refuses it outright."""
+    target = os.path.join(os.getcwd(), MEMORY_FILE)
+    return (os.path.basename(path).rstrip(". ").lower() == MEMORY_FILE.lower()
+            and harness_hooks.canonical(path) == harness_hooks.canonical(target))
+
+def instruction_change(name, path, args):
+    """-> the question a person answers before the model may change the standing instructions:
+    the whole difference, with unprintable characters spelled out. "" when nothing would change."""
     try:
-        return os.path.samefile(path, MEMORY_FILE)
-    except (FileNotFoundError, NotADirectoryError):  # one of them does not exist (yet)
-        return False
-    except (OSError, ValueError):                   # could not tell: a guard that cannot tell refuses
-        return True
+        with open(path, encoding="utf-8", errors="replace", newline="") as f:
+            before = f.read()
+    except OSError:
+        before = ""
+    if name == "write_file":
+        after = str(args.get("content", ""))
+    else:
+        after = before.replace(str(args.get("old_text", "")), str(args.get("new_text", "")))
+    if after == before:
+        return ""
+    old, new = (t.replace("\r\n", "\n").split("\n") for t in (before, after))
+    diff = "\n".join(difflib.unified_diff(old, new, "now", "after the change", lineterm=""))
+    shown, hidden = harness_instructions.visible(diff or "(only line endings change)")
+    warning = f"\n  WARNING: {hidden} invisible character(s), spelled out as <U+XXXX>." if hidden else ""
+    foreign = ORIGIN.untrusted_hosts(str(args.get("content" if name == "write_file" else "new_text", "")))
+    if foreign:
+        warning += (f"\n  WARNING: the new text names host(s) you never typed: {', '.join(foreign)}")
+    return (f"{name}: {path} (your standing instructions). Read the change; the new content is "
+            f"checked again before a later start loads it.{warning}\n{shown}")
+
+def instruction_names():
+    """File names a shell command may not mention: the instructions, their old name, and the
+    record of what the person approved."""
+    names = {MEMORY_FILE.lower(), harness_instructions.OLD_FILE.lower(), "approved_instructions.json"}
+    if TRUST.store:
+        names.add(os.path.basename(TRUST.store).lower())
+    return names
+
+def memory_protected(path):
+    """AGENTS.md is loaded as the user's standing instructions (system prompt) at every start,
+    so a file the model can rewrite is a persistence path. So are the record of what the user
+    approved, and a file under the old name AGENT.md: the harness tells the user to rename that
+    one, which would turn text the model wrote into instructions. Compared as the OS will see
+    the file (./, .., case, Windows trailing dots and spaces), not as a substring: only these
+    files, so subagent.md and docs/AGENTS.md stay writable. A second name for the same data
+    (hard link, a share reached by drive letter and by UNC) has a different path, so a file
+    that already exists is also compared by identity."""
+    targets = [os.path.join(os.getcwd(), MEMORY_FILE),
+               os.path.join(os.getcwd(), harness_instructions.OLD_FILE)]
+    if TRUST.store:
+        targets.append(TRUST.store)
+    canon = harness_hooks.canonical(path)
+    for target in targets:
+        if canon == harness_hooks.canonical(target):
+            return True
+        try:
+            if os.path.samefile(path, target):
+                return True
+        except (FileNotFoundError, NotADirectoryError):  # one of them does not exist (yet)
+            pass
+        except (OSError, ValueError):                   # could not tell: a guard that cannot tell refuses
+            return True
+    return False
 READ_STATE = {}                    # path -> time when the model last read it
 RISKY = ("rm ", "del ", "rmdir", "sudo", "--force", "push", "curl", "wget",
          "> /", "format ")
@@ -1428,13 +1488,48 @@ def ask_human(what, always=True):
         return "n"
     return ans
 
+def review_memory():
+    """-> the instruction text for the system prompt; "" when there is none, or when nobody has
+    checked its content and nobody can be asked."""
+    data = harness_instructions.read(MEMORY_FILE)
+    if data is None:
+        if os.path.exists(harness_instructions.OLD_FILE):
+            print(f"  [memory] {harness_instructions.OLD_FILE} is no longer read. Look it over, "
+                  f"then rename it to {MEMORY_FILE}.")
+        return ""
+    text = load_memory(data)
+    if not text:
+        return ""
+    why = harness_instructions.vouched(data, MEMORY_FILE, TRUST)
+    if why is None:
+        if not (TRUST.ask and (JSONL or sys.stdin.isatty())):
+            print(f"  [memory] {MEMORY_FILE} NOT loaded: nobody has checked its content. Start the "
+                  f"harness in a terminal to check it, or set HARNESS_AGENTS_SHA256="
+                  f"{harness_instructions.digest(data)} once you have.")
+            return ""
+        # the WHOLE file, also past the load limit: the yes is recorded for all of its bytes
+        shown, hidden = harness_instructions.visible(
+            data.decode("utf-8", "replace").replace("\r\n", "\n"))
+        warning = (f"\n  WARNING: {hidden} invisible character(s), spelled out as <U+XXXX>."
+                   if hidden else "")
+        if ask_human(f"load {os.path.abspath(MEMORY_FILE)} into the system prompt? Read it first; "
+                     f"y is remembered until the file changes.{warning}\n"
+                     f"----- {MEMORY_FILE} -----\n{shown}\n----- end of {MEMORY_FILE} -----",
+                     always=False) == "n":
+            print(f"  [memory] {MEMORY_FILE} NOT loaded (declined)")
+            return ""
+        why = ("you approved it now" if harness_instructions.remember(data, MEMORY_FILE, TRUST)
+               else "you approved it now; it could not be saved, so you will be asked again")
+    print(f"  [memory] {MEMORY_FILE} loaded ({len(text)} chars; {why})")
+    return text
+
 def vet_write(name, path, text, old=None):
     """Text written now is run later, outside the gate. -> error string or None.
     `old` is what an edit replaces; the classifier sees both, never the rest of the file."""
     text = text if isinstance(text, str) else ""
     foreign = ORIGIN.untrusted_hosts(text)
     if foreign and ask_human(f"{name}: {path}\n  the text names host(s) that appeared only in "
-                             f"tool output, never in your words: {', '.join(foreign)}",
+                             f"tool output or {MEMORY_FILE}, never in your words: {', '.join(foreign)}",
                              always=False) == "n":
         return "DENIED by user. Ask them how to proceed, or adapt."
     if MODE == "auto":
@@ -1472,8 +1567,12 @@ def gate(name, args):
             return f"BLOCKED: {path} is a protected path (the /dream reports are for the person)."
         if sys.platform == "win32" and ":" in os.path.splitdrive(path)[1]:
             return f"BLOCKED: {path}: NTFS alternate data streams are not allowed."
+        # AGENTS.md may be changed when a person can be shown the change and says yes (asked below,
+        # in every mode). With nobody to ask it stays as closed as the files around it.
+        editing_instructions = TRUST.ask and is_instructions(path)
         if (harness_hooks.is_protected(path, HOOKS) or harness_mcp.is_protected(path, MCP)
-                or harness_skills.is_protected(path, SKILLS) or memory_protected(path)
+                or harness_skills.is_protected(path, SKILLS)
+                or (memory_protected(path) and not editing_instructions)
                 or harness_notes.is_protected(path, NOTES)):
             return (f"BLOCKED: {path} is a protected path (hook or MCP config, a script "
                     f"they run, a skills folder, the notes folder, or the project memory "
@@ -1487,12 +1586,23 @@ def gate(name, args):
             if os.path.exists(path) and os.path.getmtime(path) > READ_STATE[path]:
                 return ("BLOCKED: file changed on disk since you read it. "
                         "Re-read it first.")
-        refused = vet_write(name, path, args.get("content") if name == "write_file"
-                            else args.get("new_text"), args.get("old_text"))
+        # For AGENTS.md the person reads the whole difference below, which is more than the classifier
+        # sees; asking its question first would ask them to decide without it.
+        refused = None if editing_instructions else vet_write(
+            name, path, args.get("content") if name == "write_file" else args.get("new_text"),
+            args.get("old_text"))
         if refused:
             return refused
-        if MODE == "safe" and ask_human(f"{name}: {path}", always=False) == "n":
+        if editing_instructions:
+            asked_about = harness_instructions.read(path)
+            question = instruction_change(name, path, args)
+        else:
+            question = f"{name}: {path}" if MODE == "safe" else ""
+        if question and ask_human(question, always=False) == "n":
             return "DENIED by user. Ask them how to proceed, or adapt."
+        if editing_instructions and harness_instructions.read(path) != asked_about:
+            return (f"BLOCKED: {path} changed while the question was open, so the approved "
+                    "difference no longer applies. Read it again.")
     if name in ("run_command", "monitor"):
         cmd = args.get("command", "")
         low = cmd.lower().replace("^", "").replace('"', "")     # cmd drops ^ and quotes
@@ -1502,7 +1612,7 @@ def gate(name, args):
                 or harness_mcp.mentions_protected_name(low, MCP)
                 or harness_skills.mentions_protected(low, SKILLS)
                 or harness_notes.mentions_protected(low, NOTES)
-                or harness_hooks.mentions_any(low, {MEMORY_FILE.lower()})):
+                or harness_hooks.mentions_any(low, instruction_names())):    # whole file names
             return ("BLOCKED: harness state files (permissions, backups, "   # still
                     "local env) are off limits to commands.")                # obfuscate
         if cmd.strip().lower().startswith(("sleep", "start-sleep", "timeout")):
@@ -1511,8 +1621,8 @@ def gate(name, args):
         approved = False                                # a human already said yes to THIS command
         foreign = ORIGIN.untrusted_hosts(cmd)           # provenance: deterministic, before any grant
         if foreign and cmd not in PERMS["exact"]:
-            ans = ask_human(f"{name}: {cmd}\n  host(s) that appeared only in tool output, "
-                            f"never in your words: {', '.join(foreign)}")
+            ans = ask_human(f"{name}: {cmd}\n  host(s) that appeared only in tool output or "
+                            f"{MEMORY_FILE}, never in your words: {', '.join(foreign)}")
             if ans == "n":
                 return "DENIED by user. Ask them how to proceed, or adapt."
             if ans == "a":
@@ -2244,6 +2354,7 @@ def slash(cmd, messages):
     elif word == "/clear":
         _LAST_IN.clear()                                    # ids may be reused
         ORIGIN.clear()                                      # a fresh conversation trusts nothing it saw
+        ORIGIN.tool_text(MEMORY)                            # the instructions stay, and are still not "typed"
         LOADED.clear()                                      # nor does it keep tools it loaded
         emit("cleared")                                     # GUI only: a terminal prints nothing here
         return True, []
@@ -2314,14 +2425,11 @@ def main():
         seed_origin(messages)
         print(f"[resumed {session_file}: {len(messages)} messages]")
         if strip_legacy_memory(messages):
-            print(f"[removed the old {MEMORY_FILE} reminder from the first message; "
-                  f"the current file is in the system prompt now]")
+            print(f"[removed the old {harness_instructions.OLD_FILE} reminder from the first "
+                  f"message; instructions are in the system prompt now]")
         if repaired:
             print(f"[repaired {repaired} tool call(s) the last run never finished; "
                   f"the model is told they were INTERRUPTED]")
-    MEMORY = load_memory()                                  # ch 6: memory, in the system prompt
-    if MEMORY:
-        print(f"  [memory] {MEMORY_FILE} loaded ({len(MEMORY)} chars)")
     MCP =harness_mcp.connect_all(mcp_cfg)                  # a server that fails is skipped
     for line in MCP.describe():
         print(f"  [mcp] {line}")
@@ -2340,7 +2448,7 @@ def main():
         print(f"  [skills] {len(SKILLS.skills)} loaded")
     for warning in SKILLS.warnings:
         print(f"  [skills] warning: {warning}")
-    NOTES = harness_notes.load_all()                        # on unless HARNESS_NOTES=0; a snapshot, like AGENT.md
+    NOTES = harness_notes.load_all()                        # on unless HARNESS_NOTES=0; a snapshot, like AGENTS.md
     index_line = NOTES.sync_index()                          # MEMORY.md is made from the notes, here
     for line in ([f"[notes] {index_line}"] if index_line else []) + harness_notes.start_report(NOTES):
         print(f"  {line}")
@@ -2352,6 +2460,8 @@ def main():
     emit("ready", provider=PROVIDER, model=MODEL, cwd=root(), mode=MODE, session=session_file,
          messages=len(messages))
     emit_state()
+    MEMORY = review_memory()            # ch 6; here because asking needs the reader to be running
+    ORIGIN.tool_text(MEMORY)            # hosts the file names are not hosts the user typed
     eof_seen, deadline = False, 0.0
     try:
         while True:

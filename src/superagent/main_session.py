@@ -8,6 +8,7 @@ This file holds the pure parts: the batch text, the model's standing instruction
 reader of its reply. The session itself (`MainSession`) is below them.
 """
 import dataclasses
+import hashlib
 import json
 import os
 
@@ -18,13 +19,13 @@ from .turnreply import ReplyTracker
 ROUTER_HEADER = "[SUPERAGENT-ROUTER-BATCH]"
 ROUTER_FOOTER = "[END-OF-ROUTER-BATCH]"
 MAX_REPLY = 64 * 1024
-MEMORY_LIMIT = 19_000                      # the harness reads at most 20,000 characters of AGENT.md and silently cuts the rest
+MEMORY_LIMIT = 19_000                      # the harness reads at most 20,000 characters of AGENTS.md and silently cuts the rest
 CARD_CAP = 1000
 BATCH_MAX = 8
 
 
 def router_memory(rules):
-    """The standing instructions (AGENT.md in the router's folder). Refuses, instead of letting the
+    """The standing instructions (AGENTS.md in the router's folder). Refuses, instead of letting the
     harness cut it silently, when it would not fit."""
     lines = [
         "You are a message classifier. You never act, you only classify.",
@@ -251,13 +252,16 @@ class MainSession:
         try:
             memory = router_memory(self.policy.rules)
             os.makedirs(work, exist_ok=True)
-            with open(os.path.join(work, "AGENT.md"), "w", encoding="utf-8") as f:
+            with open(os.path.join(work, "AGENTS.md"), "w", encoding="utf-8") as f:
                 f.write(memory)
+            with open(os.path.join(work, "AGENTS.md"), "rb") as f:
+                written = hashlib.sha256(f.read()).hexdigest()
             mandate_path = os.path.join(base, "mandate.json")
             with open(mandate_path, "w", encoding="utf-8") as f:
                 json.dump({"root": os.path.realpath(work), "profile": "router"}, f)
             ex.write_ticket_files(work, mandate_path)
             executor = self.factory("main")
+            executor.trusted_instructions = written        # our own rules: no person to ask
             executor.start(work, os.path.join(base, "session.json"))
         except (ValueError, OSError, ex.PreflightError) as e:
             self.last_error = f"{type(e).__name__}: {e}"

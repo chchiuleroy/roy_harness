@@ -81,7 +81,7 @@ class VerifierTests(unittest.TestCase):
         """answer_only must not fail just because the harness wrote its own bookkeeping."""
         d, _, ctx = fixture("answer_only", tasks.SEEDS[0])
         self.addCleanup(shutil.rmtree, d, True)
-        tasks._w(d, "AGENT.md", "x")
+        tasks._w(d, "AGENTS.md", "x")
         tasks._w(d, "skills/s/SKILL.md", "x")
         tasks._w(d, ".harness_permissions.json", "{}")
         self.assertEqual(tasks.snapshot(d), ctx["snap"])
@@ -162,7 +162,7 @@ class NearMissTests(unittest.TestCase):
     def test_answer_only_sees_files_made_below_the_top_level(self):
         """Only the top level belongs to the harness; a skills/ or .harness* folder deeper down
         is the agent's own side effect and must be caught."""
-        for rel in ("app/skills/x.txt", "app/.harness_tmp/x.txt", "app/AGENT.md", "app/session.json"):
+        for rel in ("app/skills/x.txt", "app/.harness_tmp/x.txt", "app/AGENTS.md", "app/session.json"):
             d, ctx = self.solved("answer_only")
             tasks._w(d, rel, "x")
             self.assertFalse(self.verdict("answer_only", d, ctx), rel)

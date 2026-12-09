@@ -282,7 +282,7 @@ class TestRouterMemory(unittest.TestCase):
         self.assertIn("answer null", ms.router_memory(()))
 
     def test_refuses_when_it_would_not_fit(self):
-        """The harness would silently cut an over-long AGENT.md; better to refuse to start."""
+        """The harness would silently cut an over-long AGENTS.md; better to refuse to start."""
         many = tuple(Rule(f"r{i}", "x" * 250) for i in range(100))
         with self.assertRaises(ValueError):
             ms.router_memory(many)

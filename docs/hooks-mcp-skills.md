@@ -127,7 +127,7 @@ skills/
 
 **格式**：`SKILL.md` 用一個 YAML 子集解析器讀（單行、帶引號、折疊 `>`、字面 `|`；巢狀欄位跳過）。只用 `name` 與 `description`；`allowed-tools`、`metadata`、`argument-hint`、`license` 等欄位讀到但**忽略**，所以不會從它們得到任何工具限制。資料夾名稱就是 skill 的身分；`name` 欄位與它不同時以資料夾名稱為準並警告。描述缺少或為空的 skill 會略過並警告（選單需要它）。
 
-**安全**（skill 全文是模型會照做的指令，所以信任等級同 `AGENT.md` 與 hooks 檔）：
+**安全**（skill 全文是模型會照做的指令，所以信任等級同 `AGENTS.md` 與 hooks 檔）：
 - **只讀本機資料夾**。
 - **模型不能建立或修改 skill**：skills 資料夾底下所有檔案（含尚不存在的新檔）受保護，比對真實路徑（同 Hook 的規則），**並且跟著資料夾的身分走**：審查時重現過 `ren skills moved`、在 `moved` 底下寫檔、再 `ren moved skills` 三步全過閘門（路徑前綴比對在資料夾改名後就失效），現在改名後的資料夾仍是受保護的。`run_command` 的字串只要把 `SKILL.md` 或 skills 資料夾名稱當成**整個詞**提到就擋（所以 `ren skills x`、`rmdir skills` 擋得到）。**取捨：連 `echo skills are fun` 都會被擋**，`echo skills-evil`、`myskills`、`skills.bak` 不會；資料夾若叫 `src` 這種常見詞，任何提到它的 shell 指令都會被擋，這是你設定資料夾名稱時要自己承擔的。否則模型可以改寫自己的行為準則並跨 session 保留。
 - **符號連結政策（SymJack）**：skill 資料夾**和 `SKILL.md` 檔案本身**的真實路徑都必須落在**某個已設定的根目錄**之內；指到其他地方的符號連結或 junction 略過並警告（審查發現原本只檢查資料夾，`SKILL.md` 是連結就能讀到根目錄外）。載入全文時會**再檢查一次**，而且**開啟的是檢查過的真實路徑**（不是連結），讀完再確認一次沒被換掉（啟動後被換成連結也拒絕）。這不是原子操作：同時在改資料夾樹的行程不在防禦範圍內。

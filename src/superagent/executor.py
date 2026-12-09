@@ -32,7 +32,8 @@ SYSTEM_KEEP = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPE
 # harness tests all of these for truthiness, so "" means "off".
 PIN_EMPTY = ("HARNESS_API_KEY", "VLLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
              "HARNESS_DEBUG", "HARNESS_SKILLS_DIRS", "HARNESS_SANDBOX",
-             "VLLM_BASE_URL", "VLLM_MODEL", "HARNESS_ALLOW_HTTP")
+             "VLLM_BASE_URL", "VLLM_MODEL", "HARNESS_ALLOW_HTTP",
+             "HARNESS_AGENTS_SHA256", "HARNESS_APPROVALS_FILE")
 
 FORBIDDEN_IN_TICKET_DIR = (".harness_permissions.json", ".harness.env")
 
@@ -69,6 +70,8 @@ def build_env(cfg, parent=None):
         "HARNESS_VISION": "0",
         "HARNESS_NOTES": "0",                   # fixed: notes are on by default, but a ticket works on outside
                                                 # text with nobody watching and must not leave notes behind
+        "HARNESS_AGENTS_ASK": "0",              # fixed: nobody is watching a ticket, so an AGENTS.md
+                                                # whose content was not checked is not loaded
         "HARNESS_COMPACT_TOKENS": str(cfg.compact_tokens),
         "HARNESS_KEEP_RECENT": str(cfg.keep_recent),
         "HARNESS_BACKOFF": str(cfg.backoff),
@@ -158,6 +161,7 @@ class HarnessExecutor:
 
     def __init__(self, cfg, harness_path=HARNESS_PATH):
         self.cfg, self.harness_path = cfg, harness_path
+        self.trusted_instructions = ""      # sha256 of an AGENTS.md that superagent wrote itself
         self.events = queue.Queue()
         self._seq = 0                       # every event gets the next number as it is queued
         self._seq_lock = threading.Lock()
@@ -179,9 +183,11 @@ class HarnessExecutor:
             raise RuntimeError("already running")
         preflight(cwd, self.harness_path)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        env = build_env(self.cfg)
+        env["HARNESS_AGENTS_SHA256"] = self.trusted_instructions
         proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", self.harness_path, "--jsonl", session_file],
-            cwd=cwd, env=build_env(self.cfg), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, creationflags=flags)
         self.proc = proc
         self.create_time = procutil.create_time(proc.pid)
