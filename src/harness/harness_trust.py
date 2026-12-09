@@ -81,6 +81,12 @@ def needs_a_look(path, folder, chosen_by_folder):
             or os.path.normcase(os.path.abspath(path)).startswith(here))
 
 
+def _script_in(arg, folder):
+    """-> the absolute path when a config argument names a file inside the folder, else None."""
+    path = os.path.abspath(os.path.join(folder, arg))
+    return path if os.path.isfile(path) and _inside(path, folder) else None
+
+
 def collect(folder="."):
     """-> [Item] for everything here that needs a look. Reading and parsing only; nothing runs.
     A hooks or MCP file that does not parse raises its module's own config error."""
@@ -97,8 +103,8 @@ def collect(folder="."):
             scripts += harness_mcp.spec_files(harness_mcp.load(path))
     seen = {harness_hooks.canonical(i.path) for i in items}
     for arg in scripts:
-        path = os.path.abspath(os.path.join(folder, arg))
-        if os.path.isfile(path) and _inside(path, folder) and harness_hooks.canonical(path) not in seen:
+        path = _script_in(arg, folder)
+        if path is not None and harness_hooks.canonical(path) not in seen:
             seen.add(harness_hooks.canonical(path))
             items.append(Item("script", path, harness_instructions.read(path)))
     dirs, chosen = skill_dirs(next((i.data for i in items if i.kind == "env"), None))
@@ -123,6 +129,51 @@ def remember(items, trust):
 def changed(items):
     """The files that no longer hold what was read for the question."""
     return [i.path for i in items if harness_instructions.read(i.path) != i.data]
+
+
+def _differs(item):
+    try:
+        return harness_instructions.read(item.path) != item.data
+    except OSError:                     # cannot be read now: not what was checked
+        return True
+
+
+def hook_scripts_changed(items, cfg, event, tool_name=None, folder="."):
+    """-> the scripts of the hooks that would run for this event (and tool) that are no longer
+    what the person checked: changed, deleted, or created after the check (a script that did not
+    exist then was never looked at). A script some other hook uses is looked at when that hook is
+    about to run. Empty when the hooks config itself was not among the checked items, i.e. it is
+    the checkout's own. Scripts only an MCP server uses are not looked at here. This narrows the
+    gap between the check and the run; it does not close it, and a module a script imports is
+    not covered."""
+    if not any(i.kind == "hooks" for i in items):
+        return []
+    return _scripts_changed(items, harness_hooks.script_args_for(cfg, event, tool_name), folder)
+
+
+def mcp_scripts_changed(items, cfg, folder="."):
+    """The same for what an MCP server is started from, asked before one is restarted."""
+    if not any(i.kind == "mcp" for i in items):
+        return []
+    return _scripts_changed(items, harness_mcp.spec_files(cfg), folder)
+
+
+def _scripts_changed(items, args, folder):
+    known = {harness_hooks.canonical(i.path): i for i in items}
+    wanted = {}
+    for arg in args:
+        path = os.path.abspath(os.path.join(folder, arg))
+        if _inside(path, folder):
+            wanted[harness_hooks.canonical(path)] = path
+    out = []
+    for key, path in wanted.items():
+        item = known.get(key)
+        if item is not None:
+            if _differs(item):
+                out.append(item.path)
+        elif os.path.isfile(path):
+            out.append(path)
+    return out
 
 
 def _mask(line):

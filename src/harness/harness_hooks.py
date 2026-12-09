@@ -205,13 +205,25 @@ def looks_like_a_file(arg):
             or "/" in arg or chr(92) in arg)
 
 
+def _files(h):
+    if h.type != "command":
+        return []
+    return [a for a in (h.command, *h.args) if a and not a.startswith("-") and looks_like_a_file(a)]
+
+
 def script_args(cfg):
     for groups in cfg.groups.values():
         for g in groups:
             for h in g.handlers:
-                if h.type == "command":
-                    yield from (a for a in (h.command, *h.args)
-                                if a and not a.startswith("-") and looks_like_a_file(a))
+                yield from _files(h)
+
+
+def script_args_for(cfg, event, tool_name):
+    """The files of the hooks that would run for this event (and tool)."""
+    for g in cfg.groups.get(event, []):
+        if _group_applies(g, event, tool_name or ""):
+            for h in g.handlers:
+                yield from _files(h)
 
 
 def canonical(path):
@@ -442,13 +454,16 @@ def _call(h, payload):
     return _interpret_text(text)
 
 
+def _group_applies(group, event, name):
+    return not (event in TOOL_EVENTS and group.matcher is not None and not group.matcher.fullmatch(name))
+
+
 def run(event, payload, cfg):
     """Run the hooks for `event`, in file order; the first veto stops the rest."""
     res = Result()
     name = payload.get("tool_name") or ""
     for group in cfg.groups.get(event, []):
-        if (event in TOOL_EVENTS and group.matcher is not None
-                and not group.matcher.fullmatch(name)):
+        if not _group_applies(group, event, name):
             continue
         for h in group.handlers:
             try:

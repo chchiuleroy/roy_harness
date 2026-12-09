@@ -1533,6 +1533,8 @@ def review_folder():
             return items, set()
         print(f"  [folder] not used (declined): {names}" if only_skills else
               f"  [folder] none of this folder's settings are used (declined): {names}")
+        if "hooks" in refused:
+            print("  [folder] its hooks are off too: nothing they would have blocked is blocked now")
         return kept, refused
     hashes = " ".join(harness_instructions.digest(i.data) for i in new)
     how = (f"Start the harness in a terminal to check them, or set HARNESS_TRUSTED_SHA256="
@@ -1723,10 +1725,39 @@ HOOKS = harness_hooks.EMPTY        # loaded from .harness.hooks.json by main()
 SESSION_ID = ""
 HOOK_RESPONSE_CHARS = 10_000       # how much of a tool result a PostToolUse hook sees
 
+CHECKED = []                       # what review_folder() let through; set by main()
+_SAID = set()                      # each "a script changed" notice is printed once
+
+def _tell_once(text):
+    if text not in _SAID:
+        _SAID.add(text)
+        print(f"  [folder] {text}")
+
+def _changed_note(what, paths):
+    return (f"{what} changed after it was checked ({', '.join(os.path.basename(p) for p in paths)}). "
+            f"Start the harness again to check it.")
+
+def _mcp_restart_guard():
+    """-> why a stopped MCP server may not be started again: its script is not what was checked."""
+    bad = harness_trust.mcp_scripts_changed(CHECKED, MCP.cfg)
+    if not bad:
+        return ""
+    note = _changed_note("an MCP server script", bad)
+    _tell_once(note)
+    return f"not restarted: {note}"
+
 def _fire(event, depth=0, **fields):
     """Run the hooks for one event. Fields follow Claude Code's hook input."""
     if HOOKS.is_empty():
         return harness_hooks.Result()
+    bad = harness_trust.hook_scripts_changed(CHECKED, HOOKS, event, fields.get("tool_name"))
+    if bad:                         # none run: the one that changed may be the one that holds the model back
+        note = _changed_note("a hook script", bad)
+        _tell_once(note)
+        res = harness_hooks.Result()
+        if event in harness_hooks.PRE_EVENTS:
+            res.blocked, res.reason = True, f"no hook ran: {note}"
+        return res
     payload = {"session_id": SESSION_ID, "cwd": os.getcwd(),
                "hook_event_name": event, **fields}
     if depth > 0:
@@ -2481,8 +2512,8 @@ def slash(cmd, messages):
     return True, None
 
 def main():
-    global CURRENT_REQUEST, HOOKS, SESSION_ID, MCP, SKILLS, MEMORY, NOTES
-    argv = [a for a in sys.argv[1:] if a != "--jsonl"]
+    global CURRENT_REQUEST, HOOKS, SESSION_ID, MCP, SKILLS, MEMORY, NOTES, CHECKED
+    argv =[a for a in sys.argv[1:] if a != "--jsonl"]
     if len(argv) != len(sys.argv) - 1:
         enter_jsonl()                                       # harness_gui: events on stdout, commands on stdin
     session_file = argv[0] if argv else "session.json"
@@ -2494,6 +2525,8 @@ def main():
     _reader.clear()                     # one reader per main(), however often a process runs it
     resumed = check_session(session_file)                   # before anything is asked or written
     items, refused = review_folder()
+    CHECKED = items
+    harness_mcp.RESTART_GUARD = _mcp_restart_guard
     skill_dirs, chosen_by_folder = harness_trust.skill_dirs(
         next((i.data for i in items if i.kind == "env"), None))      # before the file is applied
     for item in items:

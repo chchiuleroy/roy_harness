@@ -58,6 +58,7 @@ SERVER_KEYS = {"stdio": {"type", "command", "args", "env", "timeout", "trust"},
                "http": {"type", "url", "headers_env", "allow_http", "timeout", "trust"}}
 PRIMITIVE_TYPES = ("string", "integer", "boolean")
 TOKEN_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+RESTART_GUARD = None    # set by the harness: () -> why a stopped server may not be started again, or ""
 
 
 class McpConfigError(ValueError):
@@ -515,6 +516,9 @@ class StdioServer(_Server):
 
     def before_call(self):
         if self._dead and not self._closed:      # the spec says a client should restart it
+            why = RESTART_GUARD() if RESTART_GUARD is not None else None
+            if why:                              # a start is a new run of the script: not unchecked
+                raise McpError(why)
             self._terminate()
             self.era = None
             self.start()

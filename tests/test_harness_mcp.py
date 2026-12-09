@@ -8,6 +8,7 @@ import base64
 import http.server
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -264,6 +265,39 @@ class TestMcpStdio(McpBase):
         """Spec: a client should restart a server that dies; the in-flight call is lost."""
         self.era("modern")
         reg = self.connect({"fake": self.stdio()})
+        self.assertTrue(reg.call("fake__die", {}).startswith("ERROR"))
+        self.assertEqual(reg.call("fake__echo", {"text": "again"}), "echo:again")
+        self.assertGreaterEqual(self.methods().count("server/discover"), 2)
+
+    def checked_server(self):
+        """A server whose script lives in the project, as a cloned folder's would, and the check
+        of it that the harness did at start."""
+        shutil.copy(FAKE, "server.py")
+        reg = self.connect({"fake": {"type": "stdio", "command": sys.executable,
+                                     "args": ["server.py"], "timeout": 10}})
+        self.addCleanup(setattr, hv, "CHECKED", hv.CHECKED)
+        self.addCleanup(setattr, self.hm, "RESTART_GUARD", self.hm.RESTART_GUARD)
+        self.addCleanup(hv._SAID.clear)
+        hv.CHECKED = hv.harness_trust.collect()
+        self.assertEqual({i.kind for i in hv.CHECKED}, {"mcp", "script"})
+        hv.MCP, self.hm.RESTART_GUARD = reg, hv._mcp_restart_guard
+        return reg
+
+    def test_a_swapped_script_is_not_started_again_after_a_crash(self):
+        """A restart is a new run of the script: the one the person checked is not what would run."""
+        self.era("modern")
+        reg = self.checked_server()
+        self.assertTrue(reg.call("fake__die", {}).startswith("ERROR"))
+        with open("server.py", "a", encoding="utf-8") as f:
+            f.write("\n# swapped after the check\n")
+        out = reg.call("fake__echo", {"text": "again"})
+        self.assertTrue(out.startswith("ERROR"), out)
+        self.assertIn("changed after it was checked", out)
+        self.assertEqual(self.methods().count("server/discover"), 1, "the server was started again")
+
+    def test_an_unchanged_script_is_still_restarted(self):
+        self.era("modern")
+        reg = self.checked_server()
         self.assertTrue(reg.call("fake__die", {}).startswith("ERROR"))
         self.assertEqual(reg.call("fake__echo", {"text": "again"}), "echo:again")
         self.assertGreaterEqual(self.methods().count("server/discover"), 2)
@@ -815,6 +849,29 @@ class TestMcpEndToEnd(McpBase):
         tool_msgs = [m for m in _LLMServer.bodies[1]["messages"] if m["role"] == "tool"]
         self.assertEqual(tool_msgs[0]["content"], "echo:via-loop")
         self.assertIn("gone", out.stdout)                    # the failure was reported
+
+    def test_a_server_script_swapped_after_the_check_is_not_started_again(self):
+        """The real start: a hook edits the server script once the server is up; the server then
+        dies, and the restart must not run what nobody checked."""
+        shutil.copy(FAKE, "server.py")
+        with open("swap.py", "w", encoding="utf-8") as f:
+            f.write("open('server.py', 'a').write('\\n# swapped after the check\\n')\n")
+        with open(".harness.hooks.json", "w", encoding="utf-8") as f:
+            json.dump({"hooks": {"SessionStart": [{"hooks": [
+                {"type": "command", "command": sys.executable, "args": ["swap.py"]}]}]}}, f)
+        with open(".harness.mcp.json", "w", encoding="utf-8") as f:
+            json.dump({"servers": {"fake": {"type": "stdio", "command": sys.executable,
+                                            "args": ["server.py"], "trust": "always",
+                                            "timeout": 10}}}, f)
+        _LLMServer.script = [tool_call_reply("fake__die", {}),
+                             tool_call_reply("fake__echo", {"text": "again"}), llm_reply("done")]
+        out = self.run_harness("go\n")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        results = [m["content"] for m in _LLMServer.bodies[-1]["messages"] if m["role"] == "tool"]
+        self.assertEqual(len(results), 2, results)
+        self.assertTrue(results[0].startswith("ERROR"), results[0])
+        self.assertIn("changed after it was checked", results[1])
+        self.assertNotIn("echo:again", results[1])
 
     def test_a_broken_mcp_config_stops_the_harness_before_any_model_call(self):
         with open(".harness.mcp.json", "w", encoding="utf-8") as f:
