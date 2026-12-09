@@ -10,7 +10,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
+import harness_hooks  # noqa: E402
 import harness_instructions  # noqa: E402
+import harness_mcp  # noqa: E402
 import harness_trust  # noqa: E402
 
 
@@ -81,6 +83,102 @@ class TestWhatIsLookedAt(Folder):
         self.assertEqual(harness_trust.changed(items), [])
         self.put(".harness.env", "HARNESS_MODEL=swapped\n")
         self.assertEqual(harness_trust.changed(items), [items[0].path])
+
+
+class TestScriptsAfterTheCheck(Folder):
+    """What the person checked at the start is not what runs if a script is swapped later (a
+    `git pull` by the model is enough). These ask, at the moment of running, whether it still is."""
+
+    def hooks(self, *args):
+        path = self.put(".harness.hooks.json", hooks_file(*args))
+        return harness_hooks.load(path)
+
+    def changed(self, items, cfg):
+        return [os.path.basename(p) for p in
+                harness_trust.hook_scripts_changed(items, cfg, "SessionStart", folder=self.folder)]
+
+    def test_a_script_that_is_as_checked_is_fine(self):
+        self.put("guard.py", "print(1)\n")
+        cfg = self.hooks("guard.py")
+        self.assertEqual(self.changed(self.collect(), cfg), [])
+
+    def test_a_script_changed_after_the_check_is_noticed(self):
+        self.put("guard.py", "print(1)\n")
+        cfg = self.hooks("guard.py")
+        items = self.collect()
+        self.put("guard.py", "print('swapped')\n")
+        self.assertEqual(self.changed(items, cfg), ["guard.py"])
+
+    def test_a_script_deleted_after_the_check_is_noticed(self):
+        """A missing script is not the one that was checked, even though nothing would run."""
+        self.put("guard.py", "print(1)\n")
+        cfg = self.hooks("guard.py")
+        items = self.collect()
+        os.remove(os.path.join(self.folder, "guard.py"))
+        self.assertEqual(self.changed(items, cfg), ["guard.py"])
+
+    def test_a_script_created_after_the_check_is_noticed(self):
+        """A hook naming a file that did not exist was never looked at; the model can write it."""
+        cfg = self.hooks("late.py")
+        items = self.collect()
+        self.assertEqual(self.changed(items, cfg), [])
+        self.put("late.py", "print('planted')\n")
+        self.assertEqual(self.changed(items, cfg), ["late.py"])
+
+    def test_the_checkout_s_own_hooks_are_not_held_to_a_check_that_never_happened(self):
+        self.put("guard.py", "print(1)\n")
+        cfg = self.hooks("guard.py")
+        self.addCleanup(setattr, harness_trust, "OWN_ROOT", harness_trust.OWN_ROOT)
+        harness_trust.OWN_ROOT = self.folder
+        items = self.collect()
+        self.assertEqual(items, [])
+        self.put("guard.py", "print('edited by its author')\n")
+        self.assertEqual(self.changed(items, cfg), [])
+
+    def test_only_the_scripts_of_hooks_about_to_run_are_asked_about(self):
+        """A swapped script is caught when its own hook is about to run, not before: it must not
+        stop the other hooks (another event, or a matcher that does not fit this tool)."""
+        self.put("early.py", "print(1)\n")
+        self.put("late.py", "print(1)\n")
+        self.put("other.py", "print(1)\n")
+        run = lambda f: {"type": "command", "command": "python", "args": [f]}  # noqa: E731
+        path = self.put(".harness.hooks.json", json.dumps({"hooks": {
+            "SessionStart": [{"hooks": [run("early.py")]}],
+            "PreToolUse": [{"matcher": "write_file", "hooks": [run("late.py")]},
+                           {"matcher": "read_file", "hooks": [run("other.py")]}]}}))
+        cfg = harness_hooks.load(path)
+        items = self.collect()
+        for name in ("early.py", "late.py", "other.py"):
+            self.put(name, "print('swapped')\n")
+        ask = lambda event, tool=None: [os.path.basename(p) for p in harness_trust.hook_scripts_changed(  # noqa: E731
+            items, cfg, event, tool, self.folder)]
+        self.assertEqual(ask("SessionStart"), ["early.py"])
+        self.assertEqual(ask("PreToolUse", "write_file"), ["late.py"])
+        self.assertEqual(ask("PreToolUse", "read_file"), ["other.py"])
+        self.assertEqual(ask("PreToolUse", "run_command"), [])
+        self.assertEqual(ask("Stop"), [])
+
+    def test_a_script_only_an_mcp_server_uses_does_not_count_for_hooks(self):
+        self.put("guard.py", "print(1)\n")
+        self.put("server.py", "print(1)\n")
+        self.put(".harness.mcp.json", json.dumps({"servers": {"x": {
+            "type": "stdio", "command": "python", "args": ["server.py"]}}}))
+        cfg = self.hooks("guard.py")
+        items = self.collect()
+        self.put("server.py", "print('swapped')\n")
+        self.assertEqual(self.changed(items, cfg), [])
+
+    def test_an_mcp_script_is_asked_about_before_a_restart(self):
+        self.put("server.py", "print(1)\n")
+        path = self.put(".harness.mcp.json", json.dumps({"servers": {"x": {
+            "type": "stdio", "command": "python", "args": ["server.py"]}}}))
+        cfg = harness_mcp.load(path)
+        items = self.collect()
+        ask = lambda: [os.path.basename(p) for p in
+                       harness_trust.mcp_scripts_changed(items, cfg, self.folder)]
+        self.assertEqual(ask(), [])
+        self.put("server.py", "print('swapped')\n")
+        self.assertEqual(ask(), ["server.py"])
 
 
 class TestSkillsAreLookedAt(Folder):

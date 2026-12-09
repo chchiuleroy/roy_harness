@@ -2647,6 +2647,127 @@ class TestHooksInHarness(HookBase):
         self.assertIn("write_file", buf.getvalue())
 
 
+class TestHookScriptsAfterTheCheck(HookBase):
+    """The person checked this folder's hook scripts when the harness started. A script swapped
+    later (say, by a `git pull` the model ran) must not run: no hook runs at all, because the one
+    that changed may be the one that holds the model back, and what it would have blocked is
+    blocked instead."""
+    MARK = 'open("ran.txt", "w").write("x")'
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        hv.read_line = lambda prompt: (self.asked.append(prompt), "y")[1]
+        self._checked = hv.CHECKED
+        hv._SAID.clear()
+
+    def tearDown(self):
+        hv.CHECKED = self._checked
+        hv._SAID.clear()
+        super().tearDown()
+
+    def checked(self, event, body=None, matcher=None):
+        """Install a hook as a folder brought it, and let the check see it."""
+        hv.HOOKS = self.one(event, body or self.MARK, matcher)
+        hv.CHECKED = hv.harness_trust.collect()
+        self.assertEqual({i.kind for i in hv.CHECKED}, {"hooks", "script"})
+
+    def swap(self, body="# swapped\n" + MARK):
+        self.script("h.py", body)
+
+    def write(self, path="a.txt"):
+        return hv.execute_tool("write_file", {"path": path, "content": "hello"})
+
+    def test_a_script_as_checked_runs(self):
+        self.checked("PreToolUse", matcher="write_file")
+        self.assertIn("wrote", self.write())
+        self.assertTrue(os.path.exists("ran.txt"))
+
+    def test_a_swapped_script_does_not_run_and_the_call_it_guarded_is_blocked(self):
+        self.checked("PreToolUse", matcher="write_file")
+        self.swap()
+        out = self.write()
+        self.assertIn("BLOCKED by hook", out)
+        self.assertIn("changed after it was checked", out)
+        self.assertFalse(os.path.exists("ran.txt"), "the swapped script ran")
+        self.assertFalse(os.path.exists("a.txt"), "the write went through unguarded")
+
+    def test_a_script_deleted_after_the_check_blocks_too(self):
+        self.checked("PreToolUse", matcher="write_file")
+        os.remove("h.py")
+        self.assertIn("BLOCKED by hook", self.write())
+        self.assertFalse(os.path.exists("a.txt"))
+
+    def test_a_script_that_did_not_exist_at_the_check_does_not_run_when_planted(self):
+        hv.HOOKS = self.write_cfg("PreToolUse", [{"type": "command", "command": sys.executable,
+                                                  "args": ["late.py"]}], "write_file")
+        hv.CHECKED = hv.harness_trust.collect()
+        self.assertEqual([i.kind for i in hv.CHECKED], ["hooks"])
+        self.script("late.py", self.MARK)
+        self.assertIn("BLOCKED by hook", self.write())
+        self.assertFalse(os.path.exists("ran.txt"))
+
+    def test_a_post_hook_is_skipped_without_breaking_the_call(self):
+        self.checked("PostToolUse", matcher="read_file")
+        with open("r.txt", "w", encoding="utf-8") as f:
+            f.write("file body")
+        self.swap()
+        out = hv.execute_tool("read_file", {"path": "r.txt"})
+        self.assertIn("file body", out)
+        self.assertFalse(os.path.exists("ran.txt"))
+
+    def test_a_prompt_hook_blocks_the_prompt_when_its_script_changed(self):
+        self.checked("UserPromptSubmit")
+        self.swap()
+        self.assertFalse(hv.submit_filter("hello"))
+        self.assertFalse(os.path.exists("ran.txt"))
+
+    def test_the_person_is_told_once_however_often_it_blocks(self):
+        self.checked("PreToolUse", matcher="write_file")
+        self.swap()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIn("BLOCKED", self.write("one.txt"))
+            self.assertIn("BLOCKED", self.write("two.txt"))
+        self.assertEqual(out.getvalue().count("changed after it was checked"), 1)
+
+    def test_another_hook_s_swapped_script_does_not_stop_the_hook_that_applies(self):
+        """The swapped one is caught when its own hook is about to run."""
+        self.script("good.py", self.MARK)
+        self.script("other.py", self.MARK.replace("ran.txt", "other_ran.txt"))
+        run = lambda f: {"type": "command", "command": sys.executable, "args": [f]}  # noqa: E731
+        with open(".harness.hooks.json", "w", encoding="utf-8") as f:
+            json.dump({"hooks": {"PreToolUse": [
+                {"matcher": "write_file", "hooks": [run("good.py")]},
+                {"matcher": "read_file", "hooks": [run("other.py")]}]}}, f)
+        hv.HOOKS = self.hh.load(".harness.hooks.json")
+        hv.CHECKED = hv.harness_trust.collect()
+        with open("r.txt", "w", encoding="utf-8") as f:
+            f.write("file body")
+        self.script("other.py", "# swapped\n" + self.MARK.replace("ran.txt", "other_ran.txt"))
+        self.assertIn("wrote", self.write())
+        self.assertTrue(os.path.exists("ran.txt"), "the hook that applies did not run")
+        out = hv.execute_tool("read_file", {"path": "r.txt"})
+        self.assertIn("BLOCKED by hook", out)
+        self.assertFalse(os.path.exists("other_ran.txt"))
+
+    def test_a_call_no_hook_would_have_run_for_is_not_blocked_by_the_change(self):
+        """A hook for write_file only: reading is not held up because its script was swapped."""
+        self.checked("PreToolUse", matcher="write_file")
+        with open("r.txt", "w", encoding="utf-8") as f:
+            f.write("file body")
+        self.swap()
+        self.assertIn("file body", hv.execute_tool("read_file", {"path": "r.txt"}))
+
+    def test_hooks_of_the_checkout_itself_are_not_held_to_a_check(self):
+        """Nothing was checked for them, so nothing can have changed since."""
+        hv.HOOKS = self.one("PreToolUse", self.MARK, "write_file")
+        hv.CHECKED = []
+        self.swap()
+        self.assertIn("wrote", self.write())
+        self.assertTrue(os.path.exists("ran.txt"))
+
+
 class _HookServer(http.server.BaseHTTPRequestHandler):
     script, seen, target_port = [], [], 0
 
@@ -3446,6 +3567,42 @@ class TestFolderSettingsAreCheckedFirst(TestInstructionsAreCheckedFirst):
         self.assertFalse(os.path.exists("mcp_ran.txt"))
         self.assertNotEqual(_LLMServer.bodies[0]["model"], "PLANTED-MODEL")
         self.assertFalse(os.path.exists(self.store()))
+
+    def test_a_no_says_that_the_folder_s_hooks_stopped_guarding(self):
+        """Starting on without them is the person's choice, but a hook is what holds the model
+        back: they must be told it no longer does."""
+        self.hooks()
+        _LLMServer.script = [llm_reply("a")]
+        said = json.dumps(self.jsonl([self.NO, self.HELLO]))
+        self.assertTrue("its hooks are off too" in said, "the person was not told the hooks stopped")
+        self.assertFalse(os.path.exists("hook_ran.txt"))
+
+    def test_a_hook_script_that_rewrites_itself_after_the_check_does_not_run_again(self):
+        """The real start: what was checked must be what main() compares against later. The
+        script is as checked at SessionStart, edits itself there, and is not trusted afterwards."""
+        self.put("mark.py", "import os\n"
+                 "if os.path.exists('first.txt'):\n"
+                 "    open('ran_again.txt', 'w').write('x')\n"
+                 "else:\n"
+                 "    open('first.txt', 'w').write('x')\n"
+                 "    open('mark.py', 'a').write('\\n# swapped\\n')\n")
+        hook = {"hooks": [{"type": "command", "command": sys.executable, "args": ["mark.py"]}]}
+        self.put(".harness.hooks.json", json.dumps({"hooks": {"SessionStart": [hook],
+                                                              "UserPromptSubmit": [hook]}}))
+        _LLMServer.script = [llm_reply("must not be asked")]
+        said = json.dumps(self.jsonl([self.YES, self.HELLO]))
+        self.assertTrue(os.path.exists("first.txt"), "the checked script never ran")
+        self.assertFalse(os.path.exists("ran_again.txt"), "the swapped script ran")
+        self.assertTrue("changed after it was checked" in said, "the person was not told why")
+        self.assertEqual(_LLMServer.bodies, [], "the prompt went on to the model")
+
+    def test_a_no_to_a_skill_alone_does_not_claim_the_hooks_stopped(self):
+        self.hooks()
+        _LLMServer.script = [llm_reply("a"), llm_reply("b")]
+        self.jsonl([self.YES, self.HELLO])
+        self.skill()
+        said = json.dumps(self.jsonl([self.NO, self.HELLO]))
+        self.assertFalse("its hooks are off too" in said, "claimed the hooks stopped, only a skill was left out")
 
     def skill(self, name="planted", body="PLANTED-BODY"):
         os.makedirs(os.path.join("skills", name), exist_ok=True)
