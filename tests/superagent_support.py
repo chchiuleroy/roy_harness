@@ -10,6 +10,8 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 SRC = os.path.normpath(os.path.join(HERE, "..", "src"))
 if SRC not in sys.path:
     sys.path.insert(0, SRC)

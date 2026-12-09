@@ -13,6 +13,7 @@ import unittest.mock
 
 HERE =os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
+import harness_instructions  # noqa: E402
 import harness_dream as hd  # noqa: E402
 import harness_notes as hn  # noqa: E402
 
@@ -46,9 +47,10 @@ def add(name="tests-first", where="S1#0", quote="always run the unit tests befor
 class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        self.trust = harness_instructions.Settings("", True, os.path.join(self._tmp.name, "home", "ok.json"))
         self.addCleanup(self._tmp.cleanup)
         self.root = os.path.join(self._tmp.name, ".harness_notes")
-        self.reg = hn.load_all(self.root, ON)
+        self.reg = hn.load_all(self.root, ON, self.trust)
         self.sources = [hd.Source("S1", SESSION, "(this session)")]
 
     def run_dream(self, text, agent_md="", sources=None):
@@ -200,6 +202,19 @@ class ModelTrouble(Base):
 
 
 class ProposeIsReadOnly(Base):
+    def test_a_note_nobody_here_has_read_sends_its_name_only(self):
+        """A cloned folder can bring notes. Their descriptions must not reach the dreaming model
+        before a person has seen them; what this harness saved is listed as before."""
+        os.makedirs(self.root, exist_ok=True)
+        with open(os.path.join(self.root, "brought.md"), "w", encoding="utf-8") as f:
+            f.write("---\ndescription: PLANTED-DESCRIPTION\n---\nbody\n")
+        self.reg = hn.load_all(self.root, ON, self.trust)
+        self.seed("own", USER, "always run the unit tests before you commit", description="SAVED-HERE")
+        prompt, _ = hd.build_prompt(self.sources, self.reg, "")
+        self.assertIn("- brought [tool/pending]", prompt)
+        self.assertNotIn("PLANTED-DESCRIPTION", prompt)
+        self.assertIn("SAVED-HERE", prompt)
+
     def test_propose_writes_nothing(self):
         """The person reads the proposals before anything happens."""
         self.seed("old", USER, "always run the unit tests before you commit")
@@ -235,7 +250,7 @@ class ApplyTests(Base):
         r = self.run_dream(reply(add(name="mine"), add(name="theirs", where="S1#2",
                                                           quote="staging deploys happen only on Fridays")))
         self.apply(r, "p1", "p2")
-        again = hn.load_all(self.root, ON)
+        again = hn.load_all(self.root, ON, self.trust)
         self.assertEqual(again.notes["mine"].status, "active")
         self.assertEqual(again.notes["theirs"].status, "pending")
 
@@ -254,7 +269,7 @@ class ApplyTests(Base):
         r = self.run_dream(reply({"op": "edit", "target": "old", "description": "new desc", "body": "new body",
                                   "evidence": [{"quote": "staging deploys happen only on Fridays", "where": "S1#2"}]}))
         self.apply(r, "p1")
-        note = hn.load_all(self.root, ON).notes["old"]
+        note = hn.load_all(self.root, ON, self.trust).notes["old"]
         self.assertEqual((note.description, note.status), ("new desc", "pending"))
 
     def test_merge_writes_one_note_and_forgets_the_rest(self):
@@ -316,7 +331,7 @@ class ApplyTests(Base):
                                   "body": "both", "evidence": ev}))
         self.assertEqual(r.proposals[0]["origin"], "tool")
         self.apply(r, "p1")
-        self.assertEqual(hn.load_all(self.root, ON).notes["ab"].status, "pending")
+        self.assertEqual(hn.load_all(self.root, ON, self.trust).notes["ab"].status, "pending")
 
     def test_delete_removes_only_that_note(self):
         """Forgetting is part of dreaming; it must be exact."""

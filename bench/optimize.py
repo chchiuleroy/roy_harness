@@ -312,10 +312,10 @@ def main():
     ap.add_argument("--out", default="bench_runs/opt")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--allow-cand-instructions", action="store_true",
-                    help="required: the loop runs AGENTS.md files a model wrote, and nobody reads them first")
+                    help="required: the loop runs AGENTS.md and skills a model wrote, and nobody reads them first")
     a = ap.parse_args()
     if not a.allow_cand_instructions:
-        ap.error("this loop runs model-written AGENTS.md files unread; pass --allow-cand-instructions")
+        ap.error("this loop runs model-written AGENTS.md and skills unread; pass --allow-cand-instructions")
     a.base = os.path.abspath(a.base)
     a.out = os.path.abspath(a.out)
     os.makedirs(a.out, exist_ok=True)

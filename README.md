@@ -118,7 +118,7 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 三樣東西，**信任等級不同**：
 
 - **`AGENTS.md`**：**你**寫的規則，**當指令信任**；啟動時整份放進系統提示（上限 20,000 字元）。**內容沒檢查過不載入**：除了 harness 自己 repo 的那一份和啟動者指定指紋的檔，第一次（以及每次內容改變後）會把整份秀給你同意；沒有人可問就不載入。模型要改它，得先讓你看完整差異並同意（任何模式都問）。舊名 `AGENT.md` 不再讀取。
-- **`.harness_notes/<名稱>.md`（筆記）**：**模型**用 `remember` 寫，是**資料，不是指令**。`remember` 要附一段從這個 session 逐字複製的引文：引文在**你打的字**裡 → `active`，下次啟動進目錄；只在**工具輸出**裡 → `pending`，不進提示、要你 `/notes promote`；哪裡都找不到（含模型自己說過的話）→ 拒絕，什麼都不寫。
+- **`.harness_notes/<名稱>.md`（筆記）**：**模型**用 `remember` 寫，是**資料，不是指令**。`remember` 要附一段從這個 session 逐字複製的引文：引文在**你打的字**裡 → `active`，下次啟動進目錄；只在**工具輸出**裡 → `pending`，不進提示、要你 `/notes promote`；哪裡都找不到（含模型自己說過的話）→ 拒絕，什麼都不寫。檔頭不能替自己背書：不是 harness 寫的、你也沒 promote 過的檔案一律 `pending`。
 - **`.harness_notes/MEMORY.md`**：筆記的目錄，由**程式**從各筆記標頭產生；手改在下次啟動會被丟掉並重建。
 
 筆記**預設開啟**，`HARNESS_NOTES=0` 關閉；開啟後每個專案資料夾第一次跑會多出 `.harness_notes/`，建議加進該專案的 `.gitignore`。`/dream` 回頭讀這個 session，**只提案**（模型沒有工具、只回 JSON，引文與「誰說的」由程式檢查）。指令：`/notes`、`/notes show|promote|forget NAME`、`/dream [session.json …]`、`/dream apply p1 p2`。信任規則、設定、驗證與限制全文：[docs/notes-and-dream.md](docs/notes-and-dream.md)。
@@ -229,7 +229,7 @@ SUPERAGENT_REMOVAL=1 ...                               # 慢速的「拿掉 supe
 
 - **沒有 OS 級 sandbox**：shell 指令仍可讀寫專案外的檔案；寫入限制與環境清理是行程內的強制。
 - 保護 `AGENTS.md`、hook／MCP 設定、skills 與筆記資料夾，對 shell 只是字串比對，**可被刻意混淆**（例如用變數分段組檔名）。
-- **陌生 repo 仍不要直接執行**：`AGENTS.md`、`.harness.env`、`.harness.hooks.json`、`.harness.mcp.json`（含它們點名、且在資料夾內的腳本）要你看過才生效；但 **`skills/`、`.harness_notes/`、`session.json` 還不檢查**，腳本再 import 的檔案也不在檢查範圍。見 [docs/reference.md](docs/reference.md) 的〈資料夾自帶的設定〉。
+- **陌生 repo 仍不要直接執行**：`AGENTS.md`、`.harness.env`、`.harness.hooks.json`、`.harness.mcp.json`（含它們點名、且在資料夾內的腳本）、`skills/` 要你看過才生效，資料夾裡別人給的筆記與 session 檔不採信；但**腳本再 import 的檔案、skill 資料夾裡的其他檔案不在檢查範圍**，也沒有 OS 級 sandbox。見 [docs/reference.md](docs/reference.md) 的〈資料夾自帶的設定〉。
 - **筆記有殘留風險**：模型可以附一句真的使用者引文、把壞內容放進本文；引文證明想法從哪來，不證明本文忠實。補強（長度上限、主機檢查、資料橫幅、啟動時列出新增項目）擋不住說服力強的文字；能寫該資料夾的 MCP 工具與你自己的 hook 不經過 `remember`（MCP 預設每次問你）。預設開啟之後每個專案資料夾會多出 `.harness_notes/`，其日常足跡與每次請求多兩個工具定義的 token 成本**沒量**。見 [docs/notes-and-dream.md](docs/notes-and-dream.md)。
 - `auto` 分類器的「引用驗證」只確認引文是請求的子字串，不理解否定語境；誤判率只量過一種任務、3 次。
 - **`auto` 分類器新增的三項檢查（來源追蹤、先前動作、寫檔內容）證據很薄**：來源追蹤只看主機、不看路徑，拆字串／環境變數／編碼可繞過，也會讓工具輸出裡出現過的名稱（如 `socket.io`）之後被提到時多問一次人；鏈偵測只量過 9 個我自己寫的案例；`edit_file` 的分類器看不到檔案其餘部分；`HARNESS_CLASSIFIER_MODEL` 沒有對第二個真實模型驗證。完整清單見 [docs/reference.md](docs/reference.md) 的〈已知限制〉。

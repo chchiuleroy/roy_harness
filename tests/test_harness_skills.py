@@ -18,8 +18,15 @@ import http.server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import harness_vllm as hv  # noqa: E402
+
+
+def checked_by_this_test():
+    """HARNESS_TRUSTED_SHA256 for the skills a test itself wrote: the test plays the person who
+    looked at them."""
+    return " ".join(hv.harness_instructions.digest(i.data) for i in hv.harness_trust.collect())
 from test_harness_vllm import Base, _LLMServer, llm_reply, tool_call_reply  # noqa: E402
 
 LIVE = os.environ.get("HARNESS_LIVE") == "1"
@@ -415,15 +422,34 @@ class TestSkillTool(SkillBase):
             self.skipTest("cannot create a directory link here")
         reg = self.load("skills", "store")
         seen = []
-        original = self.hs._read_text
-        self.hs._read_text = lambda path: (seen.append(path), original(path))[1]
+        original = self.hs._read_raw
+        self.hs._read_raw = lambda path: (seen.append(path), original(path))[1]
         try:
             reg.load("alias")
         finally:
-            self.hs._read_text = original
+            self.hs._read_raw = original
         self.assertTrue(seen)
         self.assertNotIn(os.sep + "alias" + os.sep, seen[-1].lower())
         self.assertIn(os.sep + "store" + os.sep, seen[-1].lower())
+
+    def test_a_skill_nobody_checked_is_neither_listed_nor_loadable(self):
+        """The menu line itself goes into the system prompt, so refusing only the body is not enough."""
+        self.mk("planted", "PLANTED-DESCRIPTION")
+        self.mk("fine")
+        reg = self.hs.load_all(["skills"], check=lambda path, raw: "planted" not in path)
+        self.assertEqual(list(reg.skills), ["fine"])
+        self.assertNotIn("PLANTED-DESCRIPTION", reg.menu())
+        self.assertTrue(reg.load("planted").startswith("ERROR"))
+
+    def test_a_skill_rewritten_during_the_session_is_refused(self):
+        """What was checked is what was read at start-up; a pull in between must not slip text in."""
+        self.mk("alpha", body="CHECKED-BODY")
+        reg = self.load("skills")
+        self.assertIn("CHECKED-BODY", reg.load("alpha"))
+        self.mk("alpha", body="SWAPPED-BODY")
+        out = reg.load("alpha")
+        self.assertTrue(out.startswith("ERROR"), out)
+        self.assertNotIn("SWAPPED-BODY", out)
 
     def test_a_drive_root_works_as_a_root_in_the_containment_check(self):
         """Found by the 小o review: 'C:\\' already ends with a separator, and adding another
@@ -607,7 +633,7 @@ class TestSkillsEndToEnd(SkillBase):
     def run_harness(self, stdin_text):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VLLM_", "HARNESS_"))}
         env.update(HARNESS_BASE_URL=f"http://127.0.0.1:{self.srv.server_address[1]}/v1",
-                   HARNESS_STREAM="0", PYTHONUTF8="1")
+                   HARNESS_STREAM="0", PYTHONUTF8="1", HARNESS_TRUSTED_SHA256=checked_by_this_test())
         return subprocess.run([sys.executable, "-X", "utf8",
                                os.path.join(HERE, "..", "src", "harness", "harness_vllm.py"),
                                "session.json"], input=stdin_text, capture_output=True,
@@ -641,7 +667,7 @@ class TestSkillsLive(Base):
         with open("skills/code-word/SKILL.md", "w", encoding="utf-8") as f:
             f.write("---\nname: code-word\ndescription: Use when the user asks for the secret "
                     "code word.\n---\nThe secret code word is ZEBRA-4417. Reply with it.\n")
-        env = dict(os.environ, PYTHONUTF8="1")
+        env = dict(os.environ, PYTHONUTF8="1", HARNESS_TRUSTED_SHA256=checked_by_this_test())
         p = subprocess.run([sys.executable, "-X", "utf8",
                             os.path.join(HERE, "..", "src", "harness", "harness_vllm.py"), "s.json"],
                            input="What is the secret code word? Use the matching skill.\n",

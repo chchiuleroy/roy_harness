@@ -135,7 +135,9 @@ def build_prompt(sources, registry, agent_md):
         if left_out or budget < 0:
             omitted.append(f"{src.label}: the first {left_out} characters were left out")
         parts.append(f"=== SOURCE {src.label} ({src.name}) ===\n{text}")
-    notes = "\n".join(f"- {n.name} [{n.origin}/{n.status}]: {n.description}" for n in
+    # a file found here that nobody wrote or approved here contributes its name, not its words
+    notes = "\n".join(f"- {n.name} [{n.origin}/{n.status}]: "
+                      f"{n.description if n.recorded else '(not read by anyone here yet)'}" for n in
                       sorted(registry.notes.values(), key=lambda n: n.name)) or "(none)"
     agent = (agent_md or "(none)")[:20_000]
     return ("\n\n".join(parts) + f"\n\n=== NOTES ===\n{notes}\n\n=== AGENTS.md ===\n{agent}"), omitted

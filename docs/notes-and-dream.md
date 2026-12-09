@@ -36,7 +36,7 @@ harness 讀工作目錄的 `AGENTS.md`（舊名 `AGENT.md` 不再讀取；只有
 
 - `run_command`／`monitor` 只要整詞提到 `AGENTS.md`、`AGENT.md` 或核准紀錄檔名就擋（連 `git diff AGENTS.md` 也擋）。這是字串比對，刻意分段組檔名可以繞過，也寫得到核准紀錄；沒有 OS 級 sandbox 解不掉。
 - MCP 伺服器與你自己的 hook 的寫檔能力不在保護內。
-- 這一節只講 `AGENTS.md`；`.harness.env`、hook、MCP 設定另有一次檢查（見 [reference.md](reference.md)〈資料夾自帶的設定〉）。`skills/`、`.harness_notes/`、`session.json` 目前**不檢查**，所以通過檢查不代表陌生 repo 可以放心執行。
+- 這一節只講 `AGENTS.md`；`.harness.env`、hook、MCP 設定、skills、筆記與 session 檔另有檢查（見 [reference.md](reference.md)〈資料夾自帶的設定〉）。通過檢查不代表陌生 repo 可以放心執行。
 
 ## 設定
 
@@ -69,6 +69,7 @@ HARNESS_DREAM_MODEL=            # /dream 用的模型；沒設就用目前的模
 - MCP 工具預設每次呼叫都問你；設成 `trust=always` 的 server，**當參數裡出現筆記或報告資料夾的名字時也照問**（只比對參數字串，同 shell 的做法）。
 - 資料夾本身或筆記檔是連結（junction／symlink）就拒絕寫入或載入；暫存檔先清除再用 `O_EXCL` 建立，不跟隨預先放好的連結。
 - 手寫、沒標來源的檔案視為 `tool/pending`：拿不準就不載入。
+- **檔頭不能替自己背書**：clone 來的資料夾可以寫任何檔頭。只有 harness 在這台機器寫過、或你 promote 過的內容（按路徑與指紋記在家目錄）才照檔頭走；其他一律 `pending`，包括你手寫的筆記。放行這種沒紀錄的筆記要**先 `/notes show` 看過再 `/notes promote`**，`/dream` 也只把它的名稱（不含描述）給模型。`recall` 時內容和紀錄不同就拒絕。
 - 啟動時印出「新增／變更了哪幾條」與「等你批准的」。「變更」看的是**檔案修改時間**（不是檔案內的 `updated:` 行），時間基準是這次載入**開始**的時刻。這只是偵測，不是存取控制：能寫這個資料夾的工具也能寫標記檔、設定修改時間。
 
 ## 工具與指令
@@ -80,7 +81,7 @@ HARNESS_DREAM_MODEL=            # /dream 用的模型；沒設就用目前的模
 ```
 /notes                  列出全部（含 origin／status）
 /notes show NAME        看原始檔（含 pending）
-/notes promote NAME     批准 pending 的筆記（下次啟動生效）
+/notes promote NAME     批准 pending 的筆記（下次啟動生效）；不是在這裡寫的要先 show
 /notes forget NAME      刪除
 /dream [session.json …] 讀這個 session（與你指定的舊 session 檔），提案；只寫報告
 /dream apply p1 p2      套用你點名的提案；只動筆記資料夾

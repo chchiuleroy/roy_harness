@@ -22,6 +22,8 @@ import unittest
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import isolated_home  # noqa: E402,F401  (before the harness: never the real home folder)
 SRC = os.path.join(HERE, "..", "src", "harness")
 sys.path.insert(0, SRC)
 import harness_vllm as hv  # noqa: E402
