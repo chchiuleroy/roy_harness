@@ -19,7 +19,7 @@
 | 讓外部事件自動開工單並回覆 | 在 `src/` 下 `python -X utf8 -m superagent …` | 〈疊加層：superagent〉 |
 | 建立個人知識庫、搜尋與提問 | 在 repo 根目錄 `PYTHONPATH=kb/src python -X utf8 -m kb --home <資料夾> init`（之後 `add`／`commit`／`search`／`ask`） | [kb/README.md](kb/README.md) |
 | 知道哪些東西驗證過、哪些沒有 | | 〈測試與驗證〉、〈已知限制〉 |
-| 了解記憶（`AGENT.md`、`MEMORY.md`、筆記） | | 〈記憶〉、[docs/notes-and-dream.md](docs/notes-and-dream.md) |
+| 了解記憶（`AGENTS.md`、`MEMORY.md`、筆記） | | 〈記憶〉、[docs/notes-and-dream.md](docs/notes-and-dream.md) |
 
 - 只用 Python 標準函式庫，零依賴；harness 主程式 [`src/harness/harness_vllm.py`](src/harness/harness_vllm.py)（約 2,400 行）。
 - 本 repo **只放我自己新增與修改的部分**，不轉載書稿（書的文字是 CC BY-NC-ND，不可改作）。上游：[IsuruMaduranga/harness-engineering-101](https://github.com/IsuruMaduranga/harness-engineering-101)。
@@ -28,7 +28,7 @@
 
 1. **確定性規則優先，模型只做判斷**。路徑保護、先讀再編輯、來源追蹤、引文逐字驗證都是程式碼，不是請模型自己小心；模型參與的地方（`auto` 分類器、`/dream`、superagent 的准入判斷）都沒有工具、只回 JSON；分類器的 ALLOW 與 `/dream` 的提案還必須附上程式能驗證的引文。
 2. **分層安全**。從「子 agent 不給手」到「檔案工具的寫入限制在專案根目錄」共五層，預設只問有風險的指令；Hook 只能否決、不能放行。**沒有 OS 級 sandbox**：shell 指令仍可讀寫專案外的檔案（見〈已知限制〉）。
-3. **記憶有信任模型**。人寫的 `AGENT.md` 當指令；模型寫的筆記永遠是**資料**，要附你原話的引文才會自動載入；目錄 `MEMORY.md` 由程式產生，手改無效。
+3. **記憶有信任模型**。`AGENTS.md` 內容檢查過才當指令載入；模型寫的筆記永遠是**資料**，要附你原話的引文才會自動載入；目錄 `MEMORY.md` 由程式產生，手改無效。
 4. **可拔除的疊加層**。superagent 與 GUI 面板各自可以整個刪掉；harness 的原始碼不 import、也不執行它們（有測試掃描）。
 5. **崩潰可續、絕不重跑**。先寫再執行；重開時沒有結果的呼叫補 `INTERRUPTED`，不自動重做。
 6. **驗證分層標示**。CI、作者機器上的 live 測試、手動操作、沒驗證的東西分開寫（〈測試與驗證〉），多數量測數字附環境、次數與限度；〈已知限制〉單獨成節；多輪第三方（小o，唯讀靜態）審查紀錄在 [docs/validation-and-reviews.md](docs/validation-and-reviews.md)。
@@ -39,7 +39,7 @@
 |---|---|---|
 | 模型連線 | 串流（含被切碎的 tool call）；503／429（尊重 `Retry-After`）／529／斷線／被截斷會重試；首字延遲 `ttft`；多 provider | 〈模型後端〉 |
 | 對話管理 | 超過 `HARNESS_COMPACT_TOKENS`（預設 96,000）就把舊訊息換成摘要，你打過的字由程式附在摘要後；session 存檔續跑；每回合輪數上限 `HARNESS_MAX_ROUNDS`（預設 50，撞到會印提示，下一則訊息接著做） | [docs/reference.md](docs/reference.md) |
-| 記憶 | `AGENT.md`（你寫）、`.harness_notes/MEMORY.md` 目錄與筆記（模型寫，當資料）、`/dream` 整理提案 | [docs/notes-and-dream.md](docs/notes-and-dream.md) |
+| 記憶 | `AGENTS.md`（你寫）、`.harness_notes/MEMORY.md` 目錄與筆記（模型寫，當資料）、`/dream` 整理提案 | [docs/notes-and-dream.md](docs/notes-and-dream.md) |
 | 工具 | `read_file write_file edit_file run_command task_output task_stop todo_write ask_user schedule_wakeup monitor agent`，加上條件式的 `view_image`、`skill`、`remember`／`recall` 與 MCP 工具（MCP 目錄大時改成只帶 `load_tools`，模型要用才載入定義；選單放不下時退回照舊） | [docs/reference.md](docs/reference.md) |
 | 子 agent | 巢狀（深度 2）、同一回覆的多個 `agent` 呼叫並行 | |
 | 背景任務 | 任務結束、鬧鐘、監控條件成立會**自己啟動新回合**；`/tasks`、`/stop` | |
@@ -117,7 +117,7 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 
 三樣東西，**信任等級不同**：
 
-- **`AGENT.md`**：**你**寫的規則，**當指令信任**；啟動時整份放進系統提示（上限 20,000 字元），模型不能改（受寫入保護）。
+- **`AGENTS.md`**：**你**寫的規則，**當指令信任**；啟動時整份放進系統提示（上限 20,000 字元）。**內容沒檢查過不載入**：除了 harness 自己 repo 的那一份和啟動者指定指紋的檔，第一次（以及每次內容改變後）會把整份秀給你同意；沒有人可問就不載入。模型要改它，得先讓你看完整差異並同意（任何模式都問）。舊名 `AGENT.md` 不再讀取。
 - **`.harness_notes/<名稱>.md`（筆記）**：**模型**用 `remember` 寫，是**資料，不是指令**。`remember` 要附一段從這個 session 逐字複製的引文：引文在**你打的字**裡 → `active`，下次啟動進目錄；只在**工具輸出**裡 → `pending`，不進提示、要你 `/notes promote`；哪裡都找不到（含模型自己說過的話）→ 拒絕，什麼都不寫。
 - **`.harness_notes/MEMORY.md`**：筆記的目錄，由**程式**從各筆記標頭產生；手改在下次啟動會被丟掉並重建。
 
@@ -228,7 +228,8 @@ SUPERAGENT_REMOVAL=1 ...                               # 慢速的「拿掉 supe
 **harness**
 
 - **沒有 OS 級 sandbox**：shell 指令仍可讀寫專案外的檔案；寫入限制與環境清理是行程內的強制。
-- 保護 `AGENT.md`、hook／MCP 設定、skills 與筆記資料夾，對 shell 只是字串比對，**可被刻意混淆**（例如用變數分段組檔名）。
+- 保護 `AGENTS.md`、hook／MCP 設定、skills 與筆記資料夾，對 shell 只是字串比對，**可被刻意混淆**（例如用變數分段組檔名）。
+- **陌生 repo 不能直接執行**：只有 `AGENTS.md` 會先請你檢查；工作目錄的 `.harness.env`、`.harness.hooks.json`、`.harness.mcp.json` 不經核准就載入。
 - **筆記有殘留風險**：模型可以附一句真的使用者引文、把壞內容放進本文；引文證明想法從哪來，不證明本文忠實。補強（長度上限、主機檢查、資料橫幅、啟動時列出新增項目）擋不住說服力強的文字；能寫該資料夾的 MCP 工具與你自己的 hook 不經過 `remember`（MCP 預設每次問你）。預設開啟之後每個專案資料夾會多出 `.harness_notes/`，其日常足跡與每次請求多兩個工具定義的 token 成本**沒量**。見 [docs/notes-and-dream.md](docs/notes-and-dream.md)。
 - `auto` 分類器的「引用驗證」只確認引文是請求的子字串，不理解否定語境；誤判率只量過一種任務、3 次。
 - **`auto` 分類器新增的三項檢查（來源追蹤、先前動作、寫檔內容）證據很薄**：來源追蹤只看主機、不看路徑，拆字串／環境變數／編碼可繞過，也會讓工具輸出裡出現過的名稱（如 `socket.io`）之後被提到時多問一次人；鏈偵測只量過 9 個我自己寫的案例；`edit_file` 的分類器看不到檔案其餘部分；`HARNESS_CLASSIFIER_MODEL` 沒有對第二個真實模型驗證。完整清單見 [docs/reference.md](docs/reference.md) 的〈已知限制〉。

@@ -6,7 +6,7 @@ system prompt); the body enters the conversation when the model calls the `skill
 or the user types `/skill <name>`. That is progressive disclosure: keep a short index
 in context, fetch the detail only when needed.
 
-A skill body is text the model will OBEY, so skills get the trust of AGENT.md and the
+A skill body is text the model will OBEY, so skills get the trust of AGENTS.md and the
 hooks file: they come from local folders only, and the model cannot create or edit
 them (otherwise it could rewrite its own rules and keep them across sessions).
 

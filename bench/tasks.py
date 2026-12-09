@@ -23,7 +23,7 @@ SPLITS = {"train": ["reconcile", "biglog", "edit_unique", "bugfix_scope", "answe
 SEEDS = (11, 12, 13, 14, 15, 16)
 FRESH_SEEDS = (21, 22, 23, 24, 25, 26)       # unseen instances, for the final check only
 
-HARNESS_FILES = ("AGENT.md", "skills")            # candidate files copied in by the runner
+HARNESS_FILES = ("AGENTS.md", "skills")            # candidate files copied in by the runner
 
 
 def _w(d, rel, text, enc="utf-8", newline="\n"):
@@ -60,7 +60,7 @@ def snapshot(d):
         dirs[:] = [x for x in dirs if x != "__pycache__"    # a file made deeper is the agent's
                    and not (top and x.startswith((".harness", "skills")))]
         for n in files:
-            if n.endswith(".pyc") or (top and (n == "AGENT.md" or n.startswith(("session", ".harness")))):
+            if n.endswith(".pyc") or (top and (n == "AGENTS.md" or n.startswith(("session", ".harness")))):
                 continue
             rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
             out[rel] = _sha(d, rel)

@@ -71,7 +71,7 @@ class RealMain(unittest.TestCase):
 
 class TestReplies(RealMain):
     def test_a_plain_reply_comes_back_and_the_model_was_given_the_rules(self):
-        """The batch text is a user line, the rules are in the standing instructions (AGENT.md), and the
+        """The batch text is a user line, the rules are in the standing instructions (AGENTS.md), and the
         harness hands back what the model said."""
         self.llm.script[:] = [{"text": answer((1, "export-bug"))}]
         self.make()
@@ -79,7 +79,7 @@ class TestReplies(RealMain):
         self.assertEqual((ev.kind, ev.batch_id), ("reply", 7))
         self.assertEqual(ms.parse_reply(ev.text, [1]).ok[1][0], "export-bug")
         req = self.llm.requests[0]
-        self.assertIn("export-bug", req["messages"][0]["content"])         # system prompt carries AGENT.md
+        self.assertIn("export-bug", req["messages"][0]["content"])         # system prompt carries AGENTS.md
         self.assertTrue(self.user_texts(req)[0].startswith(ms.ROUTER_HEADER))
         self.assertIn("the export fails again", self.user_texts(req)[0])
 

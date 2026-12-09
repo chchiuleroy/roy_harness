@@ -3,8 +3,9 @@
     python bench/run_bench.py --cand none --splits train,val --reps 3 --out bench_runs/base
     python bench/run_bench.py --cand bench_runs/cand1 --splits val --reps 3 --out bench_runs/c1_val
 
-`--cand` is a folder holding AGENT.md and/or skills/ (what an optimizer may edit), or `none`
-for the bare harness. The harness code itself is never touched, so the permission gate, hooks
+`--cand` is a folder holding AGENTS.md and/or skills/ (what an optimizer may edit), or `none`
+for the bare harness. A candidate with an AGENTS.md needs --allow-cand-instructions: the harness
+loads instructions only after their content was checked. The harness code itself is never touched, so the permission gate, hooks
 and crash recovery stay outside whatever is being optimized.
 
 Per trial the output folder keeps: stdout.txt (the terminal), session.json (every message and
@@ -12,6 +13,7 @@ tool result), and one line in results.jsonl. Re-running with the same --out skip
 done, so a long run can be stopped and resumed.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -61,7 +63,7 @@ def parse_stats(text):
         return {}
 
 
-def run_trial(family, seed, rep, cand, out):
+def run_trial(family, seed, rep, cand, out, trust_cand=False):
     assert os.path.isabs(out), "out must be absolute: the harness runs in a different cwd"
     fam = tasks.FAMILIES[family]
     tid = f"{family}-{seed}-r{rep}"
@@ -83,8 +85,13 @@ def run_trial(family, seed, rep, cand, out):
                     shutil.copy(src, os.path.join(work, name))
         env = dict(os.environ, HARNESS_EOF_GRACE="3", PYTHONUNBUFFERED="1",
                    PYTHONIOENCODING="utf-8",
-                   HARNESS_NOTES="0")      # notes are on by default; a trial must run the same harness as before
+                   HARNESS_NOTES="0",      # notes are on by default; a trial must run the same harness as before
                                            # (no extra tools or prompt, no .harness_notes in the work folder)
+                   HARNESS_AGENTS_ASK="0", HARNESS_AGENTS_SHA256="")
+        instructions = os.path.join(work, "AGENTS.md")
+        if trust_cand and os.path.isfile(instructions):
+            with open(instructions, "rb") as f:
+                env["HARNESS_AGENTS_SHA256"] = hashlib.sha256(f.read()).hexdigest()
         stdout_path = os.path.join(tdir, "stdout.txt")
         timed_out = False
         with open(stdout_path, "wb") as so:
@@ -138,6 +145,15 @@ def done_keys(out):
         return {r["trial"] for r in map(json.loads, f) if r.get("pass") is not None}
 
 
+def check_cand(cand, allowed):
+    """A candidate whose instructions the harness would ignore must not be measured: the numbers
+    would look like a result for a file that was never loaded."""
+    if os.path.exists(os.path.join(cand, "AGENT.md")):
+        sys.exit(f"{cand}: AGENT.md is no longer read; rename it to AGENTS.md")
+    if os.path.exists(os.path.join(cand, "AGENTS.md")) and not allowed:
+        sys.exit(f"{cand}: read its AGENTS.md, then pass --allow-cand-instructions")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cand", default="none")
@@ -148,11 +164,14 @@ def main():
     ap.add_argument("--seeds", choices=["default", "fresh"], default="default",
                     help="fresh = tasks.FRESH_SEEDS, instances no earlier run has seen")
     ap.add_argument("--families", default="", help="comma list to restrict (debugging)")
+    ap.add_argument("--allow-cand-instructions", action="store_true",
+                    help="load the candidate's AGENTS.md without the harness asking")
     a = ap.parse_args()
     a.out = os.path.abspath(a.out)       # the harness runs in another cwd: a relative session path
     os.makedirs(a.out, exist_ok=True)    # silently fails to save there (found the hard way)
     if a.cand != "none":
         a.cand = os.path.abspath(a.cand)
+        check_cand(a.cand, a.allow_cand_instructions)
     todo = [(f, s, r) for (f, s) in tasks.task_list(a.splits.split(","),
                                      tasks.FRESH_SEEDS if a.seeds == "fresh" else None)
             for r in range(a.reps) if not a.families or f in a.families.split(",")]
@@ -165,7 +184,7 @@ def main():
     n = [0]
 
     def go(t):
-        rec = run_trial(*t, a.cand, a.out)
+        rec = run_trial(*t, a.cand, a.out, a.allow_cand_instructions)
         with LOCK:
             n[0] += 1
             flag = {True: "PASS", False: "fail", None: "ERR "}[rec["pass"]]

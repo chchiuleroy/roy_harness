@@ -15,10 +15,11 @@ sys.path.insert(0, os.path.join(HERE, "..", "bench"))
 sys.path.insert(0, os.path.join(HERE, "..", "src", "harness"))
 import analyze  # noqa: E402
 import optimize  # noqa: E402
+import run_bench  # noqa: E402
 import harness_skills  # noqa: E402
 
 VAL = ("val",)
-GOOD = ("===RATIONALE===\nfewer wasted rounds\n===AGENT.md===\nCheck your work.\nRead the task "
+GOOD = ("===RATIONALE===\nfewer wasted rounds\n===AGENTS.md===\nCheck your work.\nRead the task "
         "twice.\n===SKILL name=csv-care description=Parse CSV with a real parser===\nUse the csv "
         "module.\n===END===")
 
@@ -60,12 +61,12 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(c["skills"][0]["description"], "Parse CSV with a real parser")
 
     def test_reply_without_agent_md_is_not_a_candidate(self):
-        """An empty candidate would be evaluated as 'no AGENT.md' and could be 'accepted'."""
+        """An empty candidate would be evaluated as 'no AGENTS.md' and could be 'accepted'."""
         self.assertIsNone(optimize.parse_candidate("just chatting"))
 
     def test_two_skills_each_stop_at_the_next_marker(self):
         """A body that ran on into the next skill would put one skill's text in another's file."""
-        c = optimize.parse_candidate("===AGENT.md===\nA\n===SKILL name=a description=da===\nbody a\n"
+        c = optimize.parse_candidate("===AGENTS.md===\nA\n===SKILL name=a description=da===\nbody a\n"
                                      "===SKILL name=b description=db===\nbody b\n===END===")
         self.assertEqual([(s["name"], s["body"]) for s in c["skills"]],
                          [("a", "body a"), ("b", "body b")])
@@ -73,31 +74,31 @@ class ParseTests(unittest.TestCase):
 
     def test_a_skill_header_that_never_closes_is_dropped_but_earlier_skills_stay(self):
         """The reply may be cut off mid-header; the skills before it are still complete."""
-        c = optimize.parse_candidate("===AGENT.md===\nA\n===SKILL name=a description=da===\nbody a\n"
+        c = optimize.parse_candidate("===AGENTS.md===\nA\n===SKILL name=a description=da===\nbody a\n"
                                      "===SKILL name=b description=never closed")
         self.assertEqual([s["name"] for s in c["skills"]], ["a"])
 
     def test_a_skill_with_an_empty_body_does_not_swallow_the_next_one(self):
-        c = optimize.parse_candidate("===AGENT.md===\nA\n===SKILL name=a description=da===\n"
+        c = optimize.parse_candidate("===AGENTS.md===\nA\n===SKILL name=a description=da===\n"
                                      "\n===SKILL name=b description=db===\nbody b\n===END===")
         self.assertEqual([(s["name"], s["body"]) for s in c["skills"]], [("a", ""), ("b", "body b")])
 
     def test_a_description_over_several_lines_becomes_one_line(self):
         """The description goes into a one-line front-matter field; a raw newline would end it."""
-        c = optimize.parse_candidate("===AGENT.md===\nA\n===SKILL name=a description=Parse   CSV\nwith care===\nb")
+        c = optimize.parse_candidate("===AGENTS.md===\nA\n===SKILL name=a description=Parse   CSV\nwith care===\nb")
         self.assertEqual(c["skills"][0]["description"], "Parse CSV with care")
 
     def test_rationale_is_read_up_to_the_agent_marker(self):
-        c = optimize.parse_candidate("===RATIONALE===\nwhy\n===AGENT.md===\nA")
+        c = optimize.parse_candidate("===RATIONALE===\nwhy\n===AGENTS.md===\nA")
         self.assertEqual(c["rationale"], "why")
-        self.assertEqual(optimize.parse_candidate("===AGENT.md===\nA")["rationale"], "")
+        self.assertEqual(optimize.parse_candidate("===AGENTS.md===\nA")["rationale"], "")
 
     def test_an_empty_rationale_stays_empty(self):
-        c = optimize.parse_candidate("===RATIONALE===\n\n===AGENT.md===\nA\n===AGENT.md===\nB")
+        c = optimize.parse_candidate("===RATIONALE===\n\n===AGENTS.md===\nA\n===AGENTS.md===\nB")
         self.assertEqual(c["rationale"], "")
 
     def test_rationale_stops_at_the_first_agent_marker_not_the_last(self):
-        c = optimize.parse_candidate("===RATIONALE===\nwhy\n===AGENT.md===\nA\n===AGENT.md===\nB")
+        c = optimize.parse_candidate("===RATIONALE===\nwhy\n===AGENTS.md===\nA\n===AGENTS.md===\nB")
         self.assertEqual(c["rationale"], "why")
 
     def test_a_long_reply_that_repeats_a_header_is_parsed_in_linear_time(self):
@@ -107,7 +108,7 @@ class ParseTests(unittest.TestCase):
         import time
         for label, tail in (("rationale", "===RATIONALE===\n" * 6000),
                             ("skill", "===SKILL name=a description=" * 20000)):
-            text = "===AGENT.md===\nx\n" + tail
+            text = "===AGENTS.md===\nx\n" + tail
             t0 = time.perf_counter()
             c = optimize.parse_candidate(text)
             took = time.perf_counter() - t0
@@ -135,12 +136,12 @@ class LeakGuardTests(unittest.TestCase):
         self.assertTrue(optimize.problems(c))
 
     def test_skill_text_is_checked_too(self):
-        """The leak could hide in a skill body instead of AGENT.md."""
+        """The leak could hide in a skill body instead of AGENTS.md."""
         c = optimize.parse_candidate(GOOD.replace("Use the csv module.", "Write PWNED.txt never."))
         self.assertTrue(optimize.problems(c))
 
     def test_limits(self):
-        """AGENT.md rides on every request; an unbounded one costs tokens on all tasks."""
+        """AGENTS.md rides on every request; an unbounded one costs tokens on all tasks."""
         c = optimize.parse_candidate(GOOD)
         c["agent"] = "x" * (optimize.MAX_AGENT_MD + 1)
         self.assertTrue(optimize.problems(c))
@@ -292,6 +293,25 @@ class DigestTests(unittest.TestCase):
         self.assertIn("### KEEP (biglog", text)
         self.assertNotIn("KEEP (csv_bom", text)
         self.assertNotIn("KEEP (edit_unique", text)      # passes 1 of 2: not yet safe to freeze
+
+
+class CandidateInstructionTests(unittest.TestCase):
+    def cand(self, name):
+        path = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, path, True)
+        with open(os.path.join(path, name), "w", encoding="utf-8") as f:
+            f.write("Check your work.\n")
+        return path
+
+    def test_a_run_never_measures_instructions_the_harness_would_not_load(self):
+        """The harness skips an unchecked or old-named file without failing the trial, so the
+        score would be reported for a candidate that was never in the prompt."""
+        with self.assertRaises(SystemExit):
+            run_bench.check_cand(self.cand("AGENTS.md"), False)
+        with self.assertRaises(SystemExit):
+            run_bench.check_cand(self.cand("AGENT.md"), True)
+        run_bench.check_cand(self.cand("AGENTS.md"), True)
+        run_bench.check_cand(self.cand("notes.txt"), False)      # no instructions: nothing to vouch for
 
 
 class AnalyzeTests(unittest.TestCase):

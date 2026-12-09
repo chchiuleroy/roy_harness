@@ -1,6 +1,6 @@
 """Tests for src/harness/harness_notes.py (notes: what the model remembers between sessions).
 
-A note is text a MODEL wrote, so unlike AGENT.md and skills it is never trusted as an
+A note is text a MODEL wrote, so unlike AGENTS.md and skills it is never trusted as an
 instruction: it comes back as data, and only if it can be tied to the person's own words.
 Each test's docstring says WHY the behaviour matters.
 """
