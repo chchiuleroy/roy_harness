@@ -123,6 +123,20 @@ MUTANTS += [
 ]
 
 
+HT = "test_harness_tool_hint.TestUnknownToolNamesSimilarOnes."
+MUTANTS += [
+    ("hint_adds_look_alikes_to_the_right_name", HV, "    if same:\n        return sorted(", "    if not name:\n        return sorted(",
+     HT + "test_a_garbled_server_part_is_answered_with_the_real_name_and_not_the_look_alikes"),
+    ("hint_matches_on_the_last_word_only", HV, "said[-len(own):] == own", "said[-1:] == own[-1:]",
+     HT + "test_sharing_only_the_object_word_is_not_a_reason_to_suggest"),
+    ("hint_points_a_subagent_at_mcp", HV, "if depth == 0 and deferring():\n        have", "if deferring() or True:\n        have",
+     HT + "test_a_subagent_is_not_pointed_at_a_tool_it_cannot_call"),
+    ("hint_forgets_the_unloaded_menu", HV, "have += [n for n in MCP.names() if n not in have]", "have += []",
+     HT + "test_a_tool_that_is_listed_but_not_loaded_is_still_named"),
+    ("hint_guesses_on_weak_likeness", HV, "n=3, cutoff=0.8)", "n=3, cutoff=0.0)",
+     HT + "test_nothing_similar_leaves_the_message_as_it_was"),
+]
+
 def prepare(root, work, copy_dirs=COPY_DIRS):
     for d in copy_dirs:
         shutil.copytree(os.path.join(root, d), os.path.join(work, d), ignore=shutil.ignore_patterns("__pycache__"))
