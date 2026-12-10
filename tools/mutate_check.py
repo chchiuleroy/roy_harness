@@ -93,6 +93,35 @@ MUTANTS += [
      LT + "TestFetch.test_usage_draw_marks_its_strata_skips_seen_ids_and_carries_old_rows"),
 ]
 
+HV = "src/harness/harness_vllm.py"
+OW = "test_harness_overflow.TestWhatCountsAsTooLong."
+OR = "test_harness_overflow.TestRecovery."
+MUTANTS += [
+    ("overflow_any_400_message_counts", HV, "return isinstance(message, str) and _VLLM_TOO_LONG.match(message) is not None",
+     "return isinstance(message, str)", OW + "test_other_400s_stay_ordinary_errors"),
+    ("overflow_wording_may_sit_anywhere", HV, "_VLLM_TOO_LONG.match(message)", "_VLLM_TOO_LONG.search(message)",
+     OW + "test_other_400s_stay_ordinary_errors"),
+    ("overflow_ignores_the_provider", HV, 'if status != 400 or PROVIDER != "vllm":', "if status != 400:",
+     OW + "test_a_provider_that_was_never_measured_is_left_alone"),
+    ("overflow_reads_only_the_shown_part", HV, "ERROR_BODY_BYTES = 65_536", "ERROR_BODY_BYTES = 300",
+     OW + "test_the_whole_body_is_read_before_judging_it"),
+    ("overflow_lost_behind_pictures", HV, "if _is_too_long(again.code, raw):", "if False:",
+     OW + "test_too_long_with_and_without_pictures_keeps_pictures_on"),
+    ("overflow_even_shares_only", HV, "shares[i] = min(lengths[i], left // waiting)",
+     "shares[i] = min(lengths[i], total // len(lengths))", OR + "test_small_results_keep_all_their_text_and_leave_the_rest_to_big_ones"),
+    ("overflow_sends_before_saving", HV, "    checkpoint(messages, depth)                             # what is on disk is what gets sent\n",
+     "", OR + "test_a_refused_turn_is_cut_saved_and_sent_once_more"),
+    ("overflow_subagent_writes_the_session", HV, "checkpoint(messages, depth)                             # what is on disk",
+     "checkpoint(messages)                                    # what is on disk",
+     OR + "test_a_subagent_recovers_in_its_own_array_and_writes_no_session"),
+    ("overflow_takes_any_summary", HV, "if compact(summed, count=False) and _text_size(summed) < _text_size(best):",
+     "if compact(summed, count=False):", OR + "test_a_summary_bigger_than_what_it_replaces_is_thrown_away"),
+    ("overflow_counts_a_discarded_summary", HV, "compact(summed, count=False)", "compact(summed)",
+     OR + "test_a_summary_bigger_than_what_it_replaces_is_thrown_away"),
+    ("overflow_resends_what_did_not_shrink", HV, "return (best if _text_size(best) < _text_size(messages) else None), compacted",
+     "return best, compacted", OR + "test_nothing_to_shrink_raises_the_overflow_and_says_what_was_tried"),
+]
+
 
 def prepare(root, work, copy_dirs=COPY_DIRS):
     for d in copy_dirs:

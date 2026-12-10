@@ -137,22 +137,24 @@ class TestEnding(Lifecycle):
         engine2.tick()
         self.assertEqual(engine2.store.ticket(1)["state"], "ended", "idle time was counted again from zero")
 
-    def test_a_crash_between_ending_and_stopping_is_tidied_by_the_next_pass(self):
-        """F4, same lifetime. The ticket is ended in the database but its process is still there;
-        the next pass must stop it, or the slot is lost until the whole orchestrator restarts."""
-        self.remake(**IDLE)
-        self.llm.script[:] = [{"text": "ok"}]
-        self.drop("001.json", text="go")
-        self.until(lambda: self.states() == ["done"], what="the turn")
-
+    def one_turn_then_crash_as_it_ends(self):
+        """The fault is in place before the ticket exists. Installed after the turn, it raced the
+        idle clock: a slow pass ended the ticket first and nothing was left to crash."""
         def boom(point):
             if point == "after_ended_commit":
                 raise te.Crash()
         self.engine.fault = boom
+        self.llm.script[:] = [{"text": "ok"}]
+        self.drop("001.json", text="go")
         with self.assertRaises(te.Crash):
-            for _ in range(100):
-                self.engine.tick()
-                time.sleep(0.1)
+            self.until(lambda: False, what="the idle ticket to end")
+        self.assertEqual(self.states(), ["done"])
+
+    def test_a_crash_between_ending_and_stopping_is_tidied_by_the_next_pass(self):
+        """F4, same lifetime. The ticket is ended in the database but its process is still there;
+        the next pass must stop it, or the slot is lost until the whole orchestrator restarts."""
+        self.remake(**IDLE)
+        self.one_turn_then_crash_as_it_ends()
         self.assertEqual(self.engine.store.ticket(1)["state"], "ended")
         self.assertIn(1, self.engine.runs)
         self.engine.fault = lambda point: None
@@ -163,19 +165,8 @@ class TestEnding(Lifecycle):
         """F4, across a restart: recovery kills every process it recorded."""
         from superagent import procutil
         self.remake(**IDLE)
-        self.llm.script[:] = [{"text": "ok"}]
-        self.drop("001.json", text="go")
-        self.until(lambda: self.states() == ["done"], what="the turn")
+        self.one_turn_then_crash_as_it_ends()
         pid = self.started_pid()
-
-        def boom(point):
-            if point == "after_ended_commit":
-                raise te.Crash()
-        self.engine.fault = boom
-        with self.assertRaises(te.Crash):
-            for _ in range(100):
-                self.engine.tick()
-                time.sleep(0.1)
         self.stores[-1].close()                                     # the orchestrator is gone, the child lives
         self.assertIsNotNone(procutil.create_time(pid))
         engine2 = self.make_engine(**IDLE)
