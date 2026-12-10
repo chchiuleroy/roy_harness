@@ -822,6 +822,24 @@ def tools_for(depth):
     tools = [t for t in BASE_TOOLS if t["name"] not in SUB_EXCLUDED] + eyes
     return tools + [AGENT_TOOL] if depth < MAX_DEPTH else tools
 
+SIMILAR_NAME_MAX = 200             # a longer unknown name is not compared with anything
+
+def similar_tools(name, depth=0):
+    """At most three names this loop can call that the unknown `name` was probably meant to be.
+    First, and alone, the tools whose own name (after the server part) the unknown one ends with:
+    a model that garbles the server part keeps the whole tool name. Without one, close spellings."""
+    if len(name) > SIMILAR_NAME_MAX:
+        return []
+    have = [t["name"] for t in tools_for(depth)]
+    if depth == 0 and deferring():
+        have += [n for n in MCP.names() if n not in have]      # in the menu, not loaded yet
+    words = lambda n: [w for w in re.split(r"[_.\-]+", n.lower()) if w]      # noqa: E731
+    said = words(name)
+    same = [n for n in have if (own := words(n.split("__", 1)[-1])) and said[-len(own):] == own]
+    if same:
+        return sorted(same, key=lambda n: -difflib.SequenceMatcher(None, name, n).ratio())[:3]
+    return difflib.get_close_matches(name, have, n=3, cutoff=0.8)
+
 def to_openai_tools(tools):
     """Anthropic-style tool defs -> OpenAI function defs (same JSON Schema)."""
     return [{"type": "function",
@@ -1947,7 +1965,9 @@ def _execute_tool(name, args, depth=0):
                 return tool_error("ERROR: MCP tools are not available to subagents", depth)
             text = truncate(MCP.call(name, args))
             return tool_error(text, depth) if text.startswith("ERROR") else text   # harness_mcp words its own errors
-        return tool_error(f"ERROR: unknown tool {name}", depth)
+        near = similar_tools(name, depth)
+        hint = f". Did you mean: {', '.join(near)}?" if near else ""
+        return tool_error(f"ERROR: unknown tool {name}{hint}", depth)
     except Exception as e:
         return tool_error(f"ERROR: {e}", depth)             # ch 4: errors are fuel
 
