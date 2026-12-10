@@ -44,6 +44,18 @@ VLLM_MODEL=Qwen/Qwen3.6-35B-A3B
 
 共 11 個工具：`read_file write_file edit_file run_command task_output task_stop todo_write ask_user schedule_wakeup monitor agent`。
 
+### 請求超過模型上限時
+
+壓縮看的是**上一次成功呼叫**回報的 `prompt_tokens`，所以一批很大的工具結果可以一步從門檻下跳到超過模型上限，之後每次送出的都是同一個被拒的請求。這時 harness 做一次補救：
+
+1. **只認一種錯誤**：`HARNESS_PROVIDER=vllm`、HTTP 400，且 `error.message` 以 vLLM 的 `This model's maximum context length is … your prompt contains at least … input tokens` 開頭（prompt 本身超過，或加上要求的輸出 8192 tokens 才超過，都是這句）。`max_tokens` 本身不合法、其他 400、別的措辭、其他 provider 一律照舊報錯。帶圖片的請求先照舊去掉圖片重試一次，去圖後仍是這個錯誤才算超限，圖片不會因此關掉。
+2. **在副本上縮小**：最後一批工具結果合計砍到 60,000 字元（小的保留原樣，省下的額度給大的；每個呼叫仍有自己的一筆結果），再試壓縮，壓完更小才採用。
+3. **真的變小才寫回**並存檔，然後**只重送一次**（不佔 `HARNESS_MAX_ROUNDS`；子 agent 處理自己的對話）。沒有變小就什麼都不改，回報原錯誤。重送仍超限時，保留縮小後的對話並回報。
+
+**限制**：被砍掉的文字不會自己回來（模型要重讀）；續跑時，只出現在被砍掉部分的網址主機不再記成「工具輸出裡出現過」（壓縮本來就有同樣的情況）；超大的使用者訊息或工具呼叫引數、摘要請求自己超限，都不處理。
+
+**調 `HARNESS_COMPACT_TOKENS` 不能取代這一步**：門檻只看上一次的用量，要扣掉輸出預算 8192、工具定義和下一批結果的餘量；換成上限較小的模型時要把門檻往下調，但單一批夠大的結果仍可能一次跳過去。
+
 ### 安全分層（第 13 章）
 
 | 層 | 做法 |

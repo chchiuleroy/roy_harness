@@ -832,6 +832,31 @@ def to_openai_tools(tools):
 class LLMError(Exception):
     pass
 
+class ContextOverflow(LLMError):
+    """The server said the prompt plus the requested output do not fit the model's context."""
+
+ERROR_BODY_BYTES = 65_536
+# vLLM's wording, as the configured server sent it on 2026-12-04 (stream and not). Another server, or
+# another wording, is not recognised: cutting the history on a guess would lose text and still fail.
+_VLLM_TOO_LONG = re.compile(
+    r"This model's maximum context length is \d+ tokens\. However, you requested \d+ output tokens "
+    r"and your prompt contains at least \d+ input tokens")
+
+def _error_body(err):
+    try:
+        return err.read(ERROR_BODY_BYTES)
+    except (OSError, ValueError, http.client.HTTPException):
+        return b""
+
+def _is_too_long(status, raw):
+    if status != 400 or PROVIDER != "vllm":
+        return False
+    try:
+        message = json.loads(raw)["error"]["message"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    return isinstance(message, str) and _VLLM_TOO_LONG.match(message) is not None
+
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504, 529}   # 529: Claude API `overloaded_error`
 
 def _headers():
@@ -910,6 +935,11 @@ def _retry_without_pictures(body, system, messages, shown, first_error, detail):
                  + expand_images(messages, with_pictures=False))
     try:
         reply = _post(plain, shown)
+    except urllib.error.HTTPError as again:                     # before URLError
+        raw = _error_body(again)
+        if _is_too_long(again.code, raw):
+            raise ContextOverflow(f"HTTP 400: {raw[:300].decode('utf-8', 'replace')}") from first_error
+        raise LLMError(f"HTTP 400: {detail}") from first_error
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
         raise LLMError(f"HTTP 400: {detail}") from first_error
     PICTURES_REFUSED[0] = True
@@ -947,9 +977,12 @@ def call_llm(messages, tools, system, on_text=None, max_tokens=8192,
         try:
             return _post(body, shown)
         except urllib.error.HTTPError as e:                 # before URLError
-            detail = e.read()[:300].decode("utf-8", "replace")
+            raw = _error_body(e)
+            detail = raw[:300].decode("utf-8", "replace")
             if e.code == 400 and not PICTURES_REFUSED[0] and _holds_pictures(body):
                 return _retry_without_pictures(body, system, messages, shown, e, detail)
+            if _is_too_long(e.code, raw):
+                raise ContextOverflow(f"HTTP {e.code}: {detail}") from e
             if e.code not in RETRY_STATUS or attempt == MAX_RETRIES:
                 raise LLMError(f"HTTP {e.code}: {detail}") from e
             why, wait = f"HTTP {e.code}", _retry_after(e)
@@ -2043,10 +2076,11 @@ def verbatim_user_messages(msgs, earlier=(), earlier_omitted=0):
     omitted = earlier_omitted + max(0, hi - lo + 1)
     return encode_verbatim(kept, omitted) if kept or omitted else ""
 
-def compact(messages, keep=None):
+def compact(messages, keep=None, count=True):
     """Replace old messages with a summary; keep the last `keep` verbatim.
     The cut never separates an assistant tool_calls message from its tool
-    results. Fails safe: on any problem the array is left untouched."""
+    results. Fails safe: on any problem the array is left untouched.
+    count=False: the caller may throw the result away, and counts it only if not."""
     keep = max(1, KEEP_RECENT if keep is None else keep)    # 0 or less would index past the end
     cut = len(messages) - keep
     while cut > 0 and messages[cut]["role"] == "tool":
@@ -2083,8 +2117,71 @@ def compact(messages, keep=None):
         "before this point:\n" + summary)
     head = {"role": "user", "content": body + "\n</system-reminder>"}
     messages[:] = [head] + messages[cut:]
-    STATS.add("compactions")
+    if count:
+        STATS.add("compactions")
     return True
+
+# ------------------------------------- ch 6: a request that does not fit at all
+# Compaction looks at the LAST successful prompt, so one batch of big tool results can jump past the
+# model's limit; every later request is then the same refused one. The batch itself is kept whole by
+# compaction, so it has to be cut first.
+RECOVERY_RESULT_CHARS = 60_000     # what the last batch of tool results is cut to, all of it together
+
+def _text_size(messages):
+    """Bytes of the conversation as text, standing in for tokens (there is no tokenizer here).
+    Pictures are references in this array, so they are not weighed."""
+    return len(json.dumps(messages, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+def _shares(lengths, total):
+    """Split `total` characters over results: one smaller than an even share keeps everything, and
+    what it leaves goes to the bigger ones."""
+    shares, left, waiting = [0] * len(lengths), total, len(lengths)
+    for i in sorted(range(len(lengths)), key=lengths.__getitem__):     # stable: ties keep call order
+        shares[i] = min(lengths[i], left // waiting)
+        left, waiting = left - shares[i], waiting - 1
+    return shares
+
+def _cut_middle(text, n):
+    if len(text) <= n:
+        return text
+    def note(gone):
+        return (f"\n... [harness: {gone} characters cut to fit the model's context; "
+                f"re-run with a narrower range if needed] ...\n")
+    room = n - len(note(len(text)))
+    if room < 0:                         # hundreds of calls: not even the notice fits the share
+        return (text[:n - 5] + "[cut]") if n >= 5 else text[:n]
+    head, tail = room - room // 2, room // 2
+    return text[:head] + note(len(text) - room) + text[len(text) - tail:]
+
+def cut_last_results(messages):
+    """-> a copy in which the results of the last batch of tool calls fit RECOVERY_RESULT_CHARS.
+    Same messages, same ids, same order: only their text gets shorter."""
+    out = list(messages)
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "assistant" and out[i].get("tool_calls"):
+            break
+    else:
+        return out
+    group = []
+    for k in range(i + 1, len(out)):
+        if out[k].get("role") != "tool":
+            break
+        if isinstance(out[k].get("content"), str):
+            group.append(k)
+    for k, share in zip(group, _shares([len(out[k]["content"]) for k in group], RECOVERY_RESULT_CHARS)):
+        out[k] = {**out[k], "content": _cut_middle(out[k]["content"], share)}
+    return out
+
+def smaller_copy(messages):
+    """-> (a smaller conversation or None, was it compacted). `messages` is not touched."""
+    best, compacted = cut_last_results(messages), False
+    summed = list(best)
+    try:
+        if compact(summed, count=False) and _text_size(summed) < _text_size(best):
+            best, compacted = summed, True
+    except Exception:                    # the overflow is the error to report, not this one
+        pass
+    return (best if _text_size(best) < _text_size(messages) else None), compacted
 
 # ------------------------------------------------------- ch 4: the loop
 def run_calls(calls, depth, label, on_result=None):
@@ -2139,6 +2236,26 @@ _sub_counter = [0]
 # compaction would never fire (found by the live compaction test).
 _LAST_IN = {}                      # id(messages) -> prompt_tokens
 
+def send_smaller(messages, tools, system, on_text, refused, depth, pre):
+    """After a ContextOverflow: shrink this array (the caller's own: a subagent has its own) and send
+    it ONCE more. Nothing is written unless it really got smaller."""
+    smaller, compacted = smaller_copy(messages)
+    if smaller is None:
+        raise ContextOverflow(f"{refused}\n[harness] cutting the last tool results and compacting made "
+                              f"nothing smaller; the conversation is unchanged") from refused
+    messages[:] = smaller
+    if compacted:
+        STATS.add("compactions")
+    _LAST_IN.pop(id(messages), None)
+    checkpoint(messages, depth)                             # what is on disk is what gets sent
+    did = "cut the last tool results" + (" and compacted" if compacted else "")
+    print(f"\n  [{pre}harness] the request was too long for the model: {did}; sending it once more")
+    try:
+        return call_llm(messages, tools, system, on_text=on_text)
+    except ContextOverflow as again:
+        raise ContextOverflow(f"{again}\n[harness] still too long after it {did}; "
+                              f"the smaller conversation is kept") from again
+
 def run_loop(messages, tools, system, quiet=False, depth=0, label=""):
     try:
         return _run_loop(messages, tools, system, quiet, depth, label)
@@ -2167,8 +2284,11 @@ def _run_loop(messages, tools, system, quiet, depth, label):
                     print("\nassistant> ", end="")
                 streamed[0] = True
             emit("assistant_delta", term=t, end="", flush=True, text=t, label=label)
-        reply = call_llm(messages, tools, system,
-                         on_text=on_text if (STREAM and not quiet) else None)
+        stream = on_text if (STREAM and not quiet) else None
+        try:
+            reply = call_llm(messages, tools, system, on_text=stream)
+        except ContextOverflow as e:                        # same round: MAX_ROUNDS is not spent
+            reply = send_smaller(messages, tools, system, stream, e, depth, pre)
         if streamed[0]:
             emit("assistant_end", term="", label=label)
         u = reply.get("usage") or {}

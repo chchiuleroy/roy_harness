@@ -38,7 +38,7 @@
 | 類別 | 內容 | 詳細 |
 |---|---|---|
 | 模型連線 | 串流（含被切碎的 tool call）；503／429（尊重 `Retry-After`）／529／斷線／被截斷會重試；首字延遲 `ttft`；多 provider | 〈模型後端〉 |
-| 對話管理 | 超過 `HARNESS_COMPACT_TOKENS`（預設 96,000）就把舊訊息換成摘要，你打過的字由程式附在摘要後；session 存檔續跑；每回合輪數上限 `HARNESS_MAX_ROUNDS`（預設 50，撞到會印提示，下一則訊息接著做） | [docs/reference.md](docs/reference.md) |
+| 對話管理 | 超過 `HARNESS_COMPACT_TOKENS`（預設 96,000）就把舊訊息換成摘要，你打過的字由程式附在摘要後；伺服器仍回「超過上限」時，砍短最後一批工具結果再送一次（只認 vLLM 的訊息）；session 存檔續跑；每回合輪數上限 `HARNESS_MAX_ROUNDS`（預設 50，撞到會印提示，下一則訊息接著做） | [docs/reference.md](docs/reference.md) |
 | 記憶 | `AGENTS.md`（你寫）、`.harness_notes/MEMORY.md` 目錄與筆記（模型寫，當資料）、`/dream` 整理提案 | [docs/notes-and-dream.md](docs/notes-and-dream.md) |
 | 工具 | `read_file write_file edit_file run_command task_output task_stop todo_write ask_user schedule_wakeup monitor agent`，加上條件式的 `view_image`、`skill`、`remember`／`recall` 與 MCP 工具（MCP 目錄大時改成只帶 `load_tools`，模型要用才載入定義；選單放不下時退回照舊） | [docs/reference.md](docs/reference.md) |
 | 子 agent | 巢狀（深度 2）、同一回覆的多個 `agent` 呼叫並行 | |
